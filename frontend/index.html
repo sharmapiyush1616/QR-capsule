@@ -1,0 +1,106 @@
+
+<!DOCTYPE html>
+<html>
+<head>
+    <meta charset="UTF-8">
+    <title>QR CAPSULE</title>
+    <link rel="stylesheet" href="style.css">
+    <link href="https://fonts.googleapis.com/css2?family=Outfit:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+</head>
+
+<body>
+
+    <nav>
+        <h2>QR CAPSULE</h2>
+
+        <div class="nav-links">
+            <button id="homeButton">Home</button>
+            <button id="uploadsButton">My Uploads</button>
+        </div>
+    </nav>
+
+    <main>
+
+        <section id="homeSection">
+
+            <h1>One QR.<br><span>Infinite Possibilities.</span></h1>
+
+            <p>Upload your content. Generate your QR. Share it anywhere.</p>
+
+            <div class="generator">
+
+                <h2>Create Your QR Code</h2>
+
+                <p class="subtext">Upload your file to generate a unique QR code.</p>
+
+                <div class="upload-box">
+
+                    <h3>Select Your File</h3>
+
+                    <p>Choose a file from your device</p>
+
+                    <input type="file" id="fileInput">
+
+                    <br><br>
+
+                    <h3>Give Your File a Title</h3>
+
+                    <input
+                        type="text"
+                        id="fileTitle"
+                        placeholder="Example: Python Notes"
+                    >
+
+                    <br><br>
+
+                    <h3>Add a Description</h3>
+
+                    <textarea
+                        id="fileDescription"
+                        placeholder="Example: Important notes for semester 3 exams"
+                        rows="3"
+                    ></textarea>
+
+                </div>
+
+                <button type="button" id="uploadButton">
+                    Generate QR Code
+                </button>
+
+                <div id="result"></div>
+
+            </div>
+
+            <p class="bottom-text">YOUR CONTENT. YOUR QR. YOUR CAPSULE.</p>
+
+        </section>
+
+
+        <section id="uploadsSection" style="display: none;">
+
+            <h1>My Uploads</h1>
+
+            <p>Manage all your uploaded files in one place.</p>
+
+            <div class="dashboard-stats">
+                <h3>Total Files: <span id="totalFiles">0</span></h3>
+            </div>
+
+            <input
+                type="text"
+                id="searchFiles"
+                placeholder="Search your files..."
+            >
+
+            <div id="fileList">
+                Loading files...
+            </div>
+
+        </section>
+
+    </main>
+
+    <script src="script.js?v=2"></script>
+
+</body>
+</html>

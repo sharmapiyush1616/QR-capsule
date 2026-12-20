@@ -1,0 +1,113 @@
+@import url('https://fonts.googleapis.com/css2?family=Outfit:wght@400;500;600;700;800&display=swap');
+
+* {
+    box-sizing: border-box;
+}
+
+body {
+    font-family: 'Outfit', sans-serif;
+    background: linear-gradient(135deg, #080b1e, #17113b, #101c3d);
+    color: white;
+    text-align: center;
+    margin: 0;
+    min-height: 100vh;
+    padding: 70px 20px;
+}
+
+h1 {
+    font-size: 55px;
+    font-weight: 800;
+    letter-spacing: 3px;
+    background: linear-gradient(90deg, #55d6ff, #a78bfa);
+    -webkit-background-clip: text;
+    -webkit-text-fill-color: transparent;
+}
+
+p {
+    color: #b8c2e0;
+    font-size: 18px;
+    margin-bottom: 45px;
+}
+
+input {
+    background: #ffffff;
+    color: #222;
+    padding: 15px;
+    border-radius: 12px;
+    width: 280px;
+    max-width: 100%;
+}
+
+button {
+    background: linear-gradient(90deg, #536dfe, #a855f7);
+    color: white;
+    border: none;
+    padding: 15px 35px;
+    border-radius: 12px;
+    font-family: 'Outfit', sans-serif;
+    font-size: 17px;
+    font-weight: 600;
+    cursor: pointer;
+    transition: 0.3s;
+}
+
+button:hover {
+    transform: translateY(-3px);
+    box-shadow: 0 8px 25px #7655ff80;
+}
+
+#result {
+    margin-top: 40px;
+    color: white;
+}
+
+#result img {
+    border: 8px solid white;
+    border-radius: 15px;
+    margin-top: 15px;
+}
+
+#result a {
+    color: #67d5ff;
+    text-decoration: none;
+    font-weight: 600;
+}
+body::before {
+    content: "";
+    position: fixed;
+    inset: 0;
+    pointer-events: none;
+    z-index: 0;
+    opacity: 0.12;
+
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='220' height='220' viewBox='0 0 220 220'%3E%3Cg fill='%237b8cff'%3E%3Cpath d='M10 10h70v70H10z M20 20h50v50H20z'/%3E%3Cpath fill='%23151138' d='M20 20h50v50H20z'/%3E%3Cpath fill='%237b8cff' d='M30 30h30v30H30z'/%3E%3Cpath d='M140 10h70v70h-70z M150 20h50v50h-50z'/%3E%3Cpath fill='%23151138' d='M150 20h50v50h-50z'/%3E%3Cpath fill='%237b8cff' d='M160 30h30v30h-30z'/%3E%3Cpath d='M10 140h70v70H10z M20 150h50v50H20z'/%3E%3Cpath fill='%23151138' d='M20 150h50v50H20z'/%3E%3Cpath fill='%237b8cff' d='M30 160h30v30H30z'/%3E%3Cpath d='M100 15h12v12h-12z M120 35h12v12h-12z M95 55h12v12H95z M115 85h12v12h-12z M90 110h12v12H90z M120 125h12v12h-12z M145 100h12v12h-12z M175 105h12v12h-12z M95 145h12v12H95z M120 175h12v12h-12z M155 155h12v12h-12z M185 185h12v12h-12z'/%3E%3C/g%3E%3C/svg%3E");
+
+    background-size: 220px 220px;
+}
+
+nav, main {
+    position: relative;
+    z-index: 1;
+}
+.download-btn {
+    display: inline-block;
+    background: linear-gradient(90deg, #536dfe, #a855f7);
+    color: white !important;
+    padding: 12px 25px;
+    border-radius: 10px;
+    text-decoration: none;
+    cursor: pointer;
+    font-weight: 600;
+}
+.download-btn {
+    display: inline-block;
+    background: linear-gradient(90deg, #536dfe, #a855f7);
+    color: white !important;
+    padding: 12px 25px;
+    border-radius: 10px;
+    text-decoration: none;
+    cursor: pointer;
+    font-weight: 600;
+    border: none;
+    font-family: 'Outfit', sans-serif;
+}
