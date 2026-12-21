@@ -8,7 +8,7 @@ const uploadsButton = document.getElementById("uploadsButton");
 const homeSection = document.getElementById("homeSection");
 const uploadsSection = document.getElementById("uploadsSection");
 
-const API_URL = "http://127.0.0.1:8000";
+const API_URL = "http://192.168.2.118:8000";
 
 
 // ===============================
