@@ -19,13 +19,24 @@ uploadButton.addEventListener("click", async function() {
 
     const file = fileInput.files[0];
 
+    const title = document.getElementById("fileTitle").value.trim();
+    const description = document.getElementById("fileDescription").value.trim();
+
     if (!file) {
         alert("Please select a file first!");
         return;
     }
 
+    if (!title) {
+        alert("Please enter a file title!");
+        return;
+    }
+
     const formData = new FormData();
+
     formData.append("file", file);
+    formData.append("title", title);
+    formData.append("description", description);
 
     try {
 
@@ -48,8 +59,8 @@ uploadButton.addEventListener("click", async function() {
         resultDiv.innerHTML = `
             <h2>File Uploaded Successfully!</h2>
 
-            <img src="${data.qr_link}?t=${Date.now()}"
-                 width="200">
+<img src="${data.qr_link}?t=${Date.now()}"
+     width="200">
 
             <br><br>
 
@@ -117,6 +128,8 @@ uploadButton.addEventListener("click", async function() {
         );
 
         fileInput.value = "";
+        document.getElementById("fileTitle").value = "";
+        document.getElementById("fileDescription").value = "";
 
     } catch (error) {
 
