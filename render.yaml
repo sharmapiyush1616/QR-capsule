@@ -1,0 +1,25 @@
+services:
+  - type: web
+    name: qr-capsule
+    runtime: node
+    plan: free
+    buildCommand: npm ci --prefix backend && npm ci --prefix frontend && npm run build --prefix frontend
+    startCommand: node backend/server.js
+    healthCheckPath: /
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: MONGO_URI
+        sync: false
+      - key: JWT_SECRET
+        generateValue: true
+      - key: PUBLIC_BASE_URL
+        sync: false
+      - key: ALLOWED_ORIGINS
+        sync: false
+      - key: MAX_UPLOAD_SIZE
+        value: "26214400"
+    disk:
+      name: qr-capsule-uploads
+      mountPath: /opt/render/project/src/backend/uploads
+      sizeGB: 1

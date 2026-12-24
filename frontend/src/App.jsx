@@ -1,19 +1,27 @@
-import { useEffect, useState } from "react";
+import React, { useEffect, useState } from "react";
 
-const API_URL = (import.meta.env.VITE_API_URL || `${window.location.protocol}//${window.location.hostname}:8000`).replace(/\/$/, "");
+const API_URL = (import.meta.env.VITE_API_URL || window.location.origin).replace(/\/$/, "");
 
 export default function App() {
   const [page, setPage] = useState("home");
+  const [createType, setCreateType] = useState("file");
   const [files, setFiles] = useState([]);
+  const [dashboard, setDashboard] = useState(null);
   const [result, setResult] = useState(null);
   const [query, setQuery] = useState("");
   const [fileType, setFileType] = useState("");
   const [category, setCategory] = useState("");
+  const [collection, setCollection] = useState("");
   const [sort, setSort] = useState("newest");
+  const [favoritesOnly, setFavoritesOnly] = useState(false);
   const [authOpen, setAuthOpen] = useState(false);
   const [authMode, setAuthMode] = useState("login");
   const [editFile, setEditFile] = useState(null);
   const [session, setSession] = useState(localStorage.getItem("QR_CAPSULE_SESSION"));
+  const [theme, setTheme] = useState(localStorage.getItem("QR_CAPSULE_THEME") || "midnight");
+  const [notifications, setNotifications] = useState([]);
+  const [loading, setLoading] = useState(false);
+  const [sharingStatus, setSharingStatus] = useState("public");
 
   const headers = () => session ? { "X-Session-Token": session } : {};
 
@@ -31,41 +39,77 @@ export default function App() {
     const params = new URLSearchParams({ q: query, file_type: fileType, category, sort });
     try {
       const data = await api(`/capsules/search?${params}`);
-      setFiles(data.files);
+      let next = data.files;
+      if (collection) next = next.filter((file) => file.collection === collection);
+      if (favoritesOnly) next = next.filter((file) => file.favorite);
+      setFiles(next);
     } catch (error) {
-      alert(error.message);
+      setNotifications((items) => [{ id: Date.now(), text: error.message, kind: "error" }, ...items]);
+    }
+  }
+
+  async function loadDashboard() {
+    if (!session) return;
+    try {
+      setDashboard(await api("/dashboard"));
+    } catch (error) {
+      setNotifications((items) => [{ id: Date.now(), text: error.message, kind: "error" }, ...items]);
     }
   }
 
   useEffect(() => {
-    if (page === "uploads") loadFiles();
-  }, [page, query, fileType, category, sort]);
+    document.documentElement.dataset.theme = theme;
+    localStorage.setItem("QR_CAPSULE_THEME", theme);
+  }, [theme]);
 
-  async function upload(event) {
+  useEffect(() => {
+    if (page === "uploads" || page === "collections") loadFiles();
+    if (page === "dashboard") loadDashboard();
+  }, [page, query, fileType, category, collection, sort, favoritesOnly, session]);
+
+  async function createCapsule(event) {
     event.preventDefault();
+    setLoading(true);
     const form = new FormData(event.currentTarget);
-    const button = event.nativeEvent.submitter;
-    button.disabled = true;
-    button.textContent = "Uploading...";
+    const submitter = event.nativeEvent.submitter;
+    if (submitter) submitter.disabled = true;
     try {
-      const data = await api("/upload-file", { method: "POST", body: form });
+      let data;
+      if (createType === "file") {
+        data = await api("/upload-file", { method: "POST", body: form });
+      } else if (createType === "text") {
+        data = await api("/upload-text", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(Object.fromEntries(form)),
+        });
+      } else {
+        data = await api("/create-link", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(Object.fromEntries(form)),
+        });
+      }
       setResult(data);
       event.currentTarget.reset();
+      setSharingStatus("public");
+      setNotifications((items) => [{ id: Date.now(), text: "Capsule created successfully", kind: "success" }, ...items]);
     } catch (error) {
-      alert(error.message);
+      setNotifications((items) => [{ id: Date.now(), text: error.message, kind: "error" }, ...items]);
     } finally {
-      button.disabled = false;
-      button.textContent = "Generate QR Code";
+      setLoading(false);
+      if (submitter) submitter.disabled = false;
     }
   }
 
   async function deleteFile(filename) {
-    if (!confirm("Permanently delete this file and QR code?")) return;
+    if (!confirm("Permanently delete this capsule and QR code?")) return;
     try {
       await api(`/delete-file/${encodeURIComponent(filename)}`, { method: "DELETE" });
       loadFiles();
+      setNotifications((items) => [{ id: Date.now(), text: "Capsule deleted", kind: "success" }, ...items]);
     } catch (error) {
-      alert(error.message);
+      setNotifications((items) => [{ id: Date.now(), text: error.message, kind: "error" }, ...items]);
     }
   }
 
@@ -74,7 +118,20 @@ export default function App() {
       await api(`/generate-file-qr/${encodeURIComponent(filename)}`, { method: "POST" });
       loadFiles();
     } catch (error) {
-      alert(error.message);
+      setNotifications((items) => [{ id: Date.now(), text: error.message, kind: "error" }, ...items]);
+    }
+  }
+
+  async function toggleFavorite(file) {
+    try {
+      await api(`/capsules/${encodeURIComponent(file.filename)}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ favorite: !file.favorite }),
+      });
+      loadFiles();
+    } catch (error) {
+      setNotifications((items) => [{ id: Date.now(), text: error.message, kind: "error" }, ...items]);
     }
   }
 
@@ -91,13 +148,14 @@ export default function App() {
       setSession(data.sessionToken);
       setAuthOpen(false);
     } catch (error) {
-      alert(error.message);
+      setNotifications((items) => [{ id: Date.now(), text: error.message, kind: "error" }, ...items]);
     }
   }
 
   function logout() {
     localStorage.removeItem("QR_CAPSULE_SESSION");
     setSession(null);
+    setPage("home");
   }
 
   async function saveEdit(event) {
@@ -105,6 +163,15 @@ export default function App() {
     const form = new FormData(event.currentTarget);
     const payload = Object.fromEntries(form);
     payload.tags = String(payload.tags || "").split(",").map((tag) => tag.trim()).filter(Boolean);
+    payload.favorite = editFile.favorite;
+    payload.qrSettings = {
+      foreground: payload.foreground,
+      background: payload.background,
+      size: Number(payload.qrSize),
+    };
+    delete payload.foreground;
+    delete payload.background;
+    delete payload.qrSize;
     try {
       await api(`/capsules/${encodeURIComponent(editFile.filename)}`, {
         method: "PATCH",
@@ -114,122 +181,129 @@ export default function App() {
       setEditFile(null);
       loadFiles();
     } catch (error) {
-      alert(error.message);
+      setNotifications((items) => [{ id: Date.now(), text: error.message, kind: "error" }, ...items]);
     }
   }
 
+  const collections = [...new Set(files.map((file) => file.collection).filter(Boolean))];
+
   return (
-    <>
-      <nav>
-        <h2>QR CAPSULE</h2>
-        <div className="nav-links">
-          <button onClick={() => setPage("home")}>Home</button>
-          <button onClick={() => setPage("uploads")}>My Uploads</button>
-          {session ? <button onClick={logout}>Logout</button> : <button onClick={() => setAuthOpen(true)}>Login</button>}
+    <div className="app-shell">
+      <aside className="sidebar">
+        <button className="brand" onClick={() => setPage("home")}><span className="brand-mark">QR</span><span>CAPSULE</span></button>
+        <nav>
+          <button className={page === "home" ? "active" : ""} onClick={() => setPage("home")}><span>⌂</span> Create</button>
+          {session && <button className={page === "dashboard" ? "active" : ""} onClick={() => setPage("dashboard")}><span>▦</span> Dashboard</button>}
+          <button className={page === "uploads" ? "active" : ""} onClick={() => setPage("uploads")}><span>▤</span> My Capsules</button>
+          <button className={page === "collections" ? "active" : ""} onClick={() => setPage("collections")}><span>◇</span> Collections</button>
+        </nav>
+        <div className="sidebar-bottom">
+          <button className="theme-button" onClick={() => setTheme(theme === "midnight" ? "light" : "midnight")}>
+            {theme === "midnight" ? "☀" : "☾"} <span>{theme === "midnight" ? "Light mode" : "Dark mode"}</span>
+          </button>
+          {session ? <button className="account-button" onClick={logout}>↪ Logout</button> : <button className="account-button" onClick={() => setAuthOpen(true)}>↗ Sign in</button>}
         </div>
-      </nav>
+      </aside>
 
-      {page === "home" && (
-        <main>
-          <section className="hero">
-            <h1>One QR.<br /><span>Infinite Possibilities.</span></h1>
-            <p>Upload your content, generate a QR code and share everything with a single scan.</p>
-          </section>
-          <form className="generator" onSubmit={upload}>
-            <h2>Create Your QR Code</h2>
-            <label>Select your file<input type="file" name="file" required /></label>
-            <label>Custom title<input type="text" name="title" placeholder="Python Notes" required /></label>
-            <label>Description<textarea name="description" placeholder="Important study material" rows="3" /></label>
-            <label>Category<input type="text" name="category" placeholder="Education, Work, Personal" /></label>
-            <label>Tags<input type="text" name="tags" placeholder="notes, semester, python" /></label>
-            <label>Sharing<select name="sharingStatus"><option value="public">Public</option><option value="private">Private</option></select></label>
-            <button type="submit">Generate QR Code</button>
-          </form>
-          {result && (
-            <div className="result">
-              <h2>File Uploaded Successfully!</h2>
-              <img src={`${result.qrLink}?t=${Date.now()}`} width="220" alt="QR code" />
-              <div className="result-actions">
-                <a href={result.fileLink} target="_blank" rel="noreferrer">Open Uploaded File</a>
-                <a href={result.qrLink} download="QR_CAPSULE.png">Download QR</a>
-                <button type="button" onClick={() => navigator.clipboard.writeText(result.fileLink)}>Copy Link</button>
-              </div>
-            </div>
-          )}
-        </main>
-      )}
-
-      {page === "uploads" && (
-        <main>
-          <h1>My Uploads</h1>
-          <p>Manage all your uploaded content.</p>
-          <div className="search-row">
-            <input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Search title, description, filename or tags..." />
-            <select value={fileType} onChange={(event) => setFileType(event.target.value)}>
-              <option value="">All types</option><option value="pdf">PDF</option><option value="png">PNG</option><option value="jpg">JPG</option><option value="mp4">MP4</option>
-            </select>
-            <select value={category} onChange={(event) => setCategory(event.target.value)}>
-              <option value="">All categories</option>
-              {[...new Set(files.map((file) => file.category).filter(Boolean))].sort().map((item) => <option key={item}>{item}</option>)}
-            </select>
-            <select value={sort} onChange={(event) => setSort(event.target.value)}>
-              <option value="newest">Newest</option><option value="oldest">Oldest</option><option value="alphabetical">Alphabetical</option>
-            </select>
+      <main className="main-content">
+        <header className="topbar">
+          <div>
+            <p className="eyebrow">QR CAPSULE</p>
+            <h1>{page === "home" ? "Create a capsule" : page === "dashboard" ? "Performance overview" : page === "collections" ? "Your collections" : "My capsules"}</h1>
           </div>
-          <div className="file-grid">
-            {files.map((file) => (
-              <article className="file-item" key={file.id}>
-                <div className="file-badge">{file.fileType.toUpperCase()}</div>
-                <h3>{file.title}</h3>
-                <p>{file.description || "No description"}</p>
-                <small>{file.originalFilename}</small>
-                <div className="tag-list">{file.tags.map((tag) => <span key={tag}>{tag}</span>)}</div>
-                <p className="meta">{file.category} · {new Date(file.createdAt).toLocaleDateString()}</p>
-                <div className="card-actions">
-                  <a href={file.fileLink} target="_blank" rel="noreferrer">View</a>
-                  <button onClick={() => regenerate(file.filename)}>Generate QR</button>
-                  <button onClick={() => setEditFile(file)}>Edit</button>
-                  <button className="danger" onClick={() => deleteFile(file.filename)}>Delete</button>
+          <div className="top-actions">
+            {notifications.length > 0 && <button className="icon-button" title="Notifications" onClick={() => setNotifications([])}>🔔<b>{notifications.length}</b></button>}
+            {session && <span className="avatar">C</span>}
+          </div>
+        </header>
+
+        {notifications.map((item) => <button key={item.id} className={`toast ${item.kind}`} onClick={() => setNotifications((items) => items.filter((notice) => notice.id !== item.id))}>{item.text} ×</button>)}
+
+        {page === "home" && (
+          <section className="creator-layout">
+            <div className="creator-card">
+              <div className="type-tabs">
+                <button className={createType === "file" ? "active" : ""} onClick={() => setCreateType("file")}>📄 File</button>
+                <button className={createType === "text" ? "active" : ""} onClick={() => setCreateType("text")}>Aa Text</button>
+                <button className={createType === "link" ? "active" : ""} onClick={() => setCreateType("link")}>↗ Link</button>
+              </div>
+              <form className="capsule-form" onSubmit={createCapsule}>
+                {createType === "file" && <label className="upload-drop"><span>Upload a file</span><small>PDF, image, video, document, or archive</small><input type="file" name="file" required /></label>}
+                {createType === "text" && <label>Text content<textarea name="text" required rows="7" placeholder="Write something to share..." /></label>}
+                {createType === "link" && <label>Destination URL<input type="url" name="url" required placeholder="https://example.com" /></label>}
+                <label>Title<input type="text" name="title" required placeholder={createType === "text" ? "Study notes" : createType === "link" ? "My portfolio" : "Python Notes"} /></label>
+                <label>Description<textarea name="description" rows="3" placeholder="Add a short description" /></label>
+                <div className="form-grid">
+                  <label>Collection<input type="text" name="collection" placeholder="Work, Study, Personal" /></label>
+                  <label>Category<input type="text" name="category" placeholder="Education" /></label>
                 </div>
+                {createType !== "text" && <label>Tags<input type="text" name="tags" placeholder="notes, semester, important" /></label>}
+                <div className="form-grid">
+                  <label>Sharing<select name="sharingStatus" value={sharingStatus} onChange={(event) => setSharingStatus(event.target.value)}><option value="public">Public</option><option value="private">Private</option></select></label>
+                  <label>Expires<input type="datetime-local" name="expiresAt" /></label>
+                </div>
+                <label>Password protection<input type="password" name="password" minLength="4" placeholder={sharingStatus === "private" ? "Required for private capsules" : "Optional"} required={sharingStatus === "private"} /></label>
+                <div className="qr-options">
+                  <label>QR color<input type="color" name="foreground" defaultValue="#17113b" /></label>
+                  <label>Background<input type="color" name="background" defaultValue="#ffffff" /></label>
+                  <label>Size<select name="qrSize" defaultValue="260"><option value="180">Small</option><option value="260">Medium</option><option value="360">Large</option><option value="520">Extra large</option></select></label>
+                </div>
+                <button className="primary-button" type="submit" disabled={loading}>{loading ? "Creating..." : "Create capsule"} <span>→</span></button>
+              </form>
+            </div>
+
+            <aside className="preview-card">
+              <div className="preview-heading"><span>Live preview</span><span className="status-dot">Ready</span></div>
+              <div className="phone-preview">
+                <div className="qr-placeholder">{result ? <img src={`${result.qrLink}?t=${Date.now()}`} alt="Generated QR" /> : <span>QR</span>}</div>
+                <h3>{result ? "Capsule ready" : "Your QR appears here"}</h3>
+                <p>{result ? "Scan or share your capsule" : "Choose a capsule type to begin"}</p>
+              </div>
+              {result && <div className="preview-actions"><a href={result.fileLink} target="_blank" rel="noreferrer">Open</a><a href={result.qrLink} download="QR-CAPSULE.png">Download QR</a><button onClick={() => navigator.clipboard.writeText(result.fileLink)}>Copy link</button></div>}
+            </aside>
+          </section>
+        )}
+
+        {page === "dashboard" && (
+          <section className="dashboard-grid">
+            {!session ? <div className="empty-state"><h2>Sign in to view analytics</h2><button className="primary-button" onClick={() => setAuthOpen(true)}>Sign in</button></div> : dashboard ? <>
+              <article className="stat-card"><span>Total capsules</span><strong>{dashboard.totals.capsules}</strong></article>
+              <article className="stat-card"><span>Total views</span><strong>{dashboard.totals.views}</strong></article>
+              <article className="stat-card"><span>Downloads</span><strong>{dashboard.totals.downloads}</strong></article>
+              <article className="stat-card"><span>Favorites</span><strong>{dashboard.totals.favorites}</strong></article>
+              <article className="chart-card"><h3>Capsules by type</h3>{dashboard.byType.map((item) => <div className="bar-row" key={item.type}><span>{item.type}</span><div><i style={{ width: `${dashboard.totals.capsules ? item.count / dashboard.totals.capsules * 100 : 0}%` }} /></div><b>{item.count}</b></div>)}</article>
+              <article className="chart-card"><h3>Collections</h3>{dashboard.collections.map((item) => <div className="collection-row" key={item.name}><span>{item.name}</span><b>{item.count}</b></div>)}</article>
+              <article className="recent-card"><h3>Recent activity</h3>{dashboard.recent.map((file) => <div className="recent-row" key={file.id}><span>{file.title}</span><small>{file.viewCount} views · {file.downloadCount} downloads</small></div>)}</article>
+            </> : <div className="empty-state">Loading analytics...</div>}
+          </section>
+        )}
+
+        {(page === "uploads" || page === "collections") && (
+          <section>
+            <div className="toolbar">
+              <input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Search your capsules..." />
+              <select value={fileType} onChange={(event) => setFileType(event.target.value)}><option value="">All types</option><option value="pdf">PDF</option><option value="link">Link</option><option value="txt">Text</option><option value="png">Image</option></select>
+              {page === "collections" && <select value={collection} onChange={(event) => setCollection(event.target.value)}><option value="">All collections</option>{collections.map((item) => <option key={item}>{item}</option>)}</select>}
+              <select value={sort} onChange={(event) => setSort(event.target.value)}><option value="newest">Newest</option><option value="oldest">Oldest</option><option value="alphabetical">A–Z</option></select>
+              <button className={favoritesOnly ? "filter-active" : ""} onClick={() => setFavoritesOnly((value) => !value)}>★ Favorites</button>
+            </div>
+            {files.length === 0 ? <div className="empty-state"><h2>No capsules found</h2><p>Create one or adjust your filters.</p></div> : <div className="file-grid">{files.map((file) => (
+              <article className="file-card" key={file.id}>
+                <div className="file-card-top"><span className="file-badge">{file.capsuleType || file.fileType}</span><button className={file.favorite ? "favorite active" : "favorite"} onClick={() => toggleFavorite(file)}>★</button></div>
+                <h3>{file.title}</h3><p>{file.description || "No description"}</p>
+                <div className="file-meta"><span>{file.collection || "Unsorted"}</span><span>{file.viewCount || 0} views</span></div>
+                <div className="tag-list">{file.tags.map((tag) => <span key={tag}>{tag}</span>)}</div>
+                <div className="card-actions"><a href={file.fileLink} target="_blank" rel="noreferrer">Open</a><button onClick={() => regenerate(file.filename)}>QR</button><button onClick={() => setEditFile(file)}>Edit</button><button className="danger" onClick={() => deleteFile(file.filename)}>Delete</button></div>
                 {file.qrLink && <img className="card-qr" src={`${file.qrLink}?t=${Date.now()}`} alt="QR code" />}
               </article>
-            ))}
-          </div>
-        </main>
-      )}
+            ))}</div>}
+          </section>
+        )}
+      </main>
 
-      {authOpen && (
-        <dialog open>
-          <form onSubmit={authenticate} className="modal-form">
-            <h2>{authMode === "login" ? "Login" : "Create Account"}</h2>
-            {authMode === "register" && <input name="name" placeholder="Name" required />}
-            <input name="email" type="email" placeholder="Email" required />
-            <input name="password" type="password" placeholder="Password" minLength="8" required />
-            <button type="submit">{authMode === "login" ? "Login" : "Register"}</button>
-            <button type="button" onClick={() => setAuthMode(authMode === "login" ? "register" : "login")}>
-              {authMode === "login" ? "Create an account" : "Already have an account"}
-            </button>
-            <button type="button" onClick={() => setAuthOpen(false)}>Close</button>
-          </form>
-        </dialog>
-      )}
+      {authOpen && <dialog open><form onSubmit={authenticate} className="modal-form"><h2>{authMode === "login" ? "Welcome back" : "Create account"}</h2>{authMode === "register" && <input name="name" placeholder="Name" required />}<input name="email" type="email" placeholder="Email" required /><input name="password" type="password" placeholder="Password" minLength="8" required /><button type="submit" className="primary-button">{authMode === "login" ? "Sign in" : "Create account"}</button><button type="button" onClick={() => setAuthMode(authMode === "login" ? "register" : "login")}>{authMode === "login" ? "Create an account" : "Already registered?"}</button><button type="button" onClick={() => setAuthOpen(false)}>Close</button></form></dialog>}
 
-      {editFile && (
-        <dialog open>
-          <form onSubmit={saveEdit} className="modal-form">
-            <h2>Edit Capsule</h2>
-            <input name="title" defaultValue={editFile.title} required />
-            <textarea name="description" defaultValue={editFile.description} />
-            <input name="category" defaultValue={editFile.category} />
-            <input name="tags" defaultValue={editFile.tags.join(", ")} />
-            <select name="sharingStatus" defaultValue={editFile.sharingStatus}>
-              <option value="public">Public</option><option value="private">Private</option>
-            </select>
-            <button type="submit">Save Changes</button>
-            <button type="button" onClick={() => setEditFile(null)}>Cancel</button>
-          </form>
-        </dialog>
-      )}
-    </>
+      {editFile && <dialog open><form onSubmit={saveEdit} className="modal-form"><h2>Edit capsule</h2><input name="title" defaultValue={editFile.title} required /><textarea name="description" defaultValue={editFile.description} /><input name="category" defaultValue={editFile.category} /><input name="collection" defaultValue={editFile.collection} /><input name="tags" defaultValue={(editFile.tags || []).join(", ")} /><select name="sharingStatus" defaultValue={editFile.sharingStatus}><option value="public">Public</option><option value="private">Private</option></select><input name="expiresAt" type="datetime-local" defaultValue={editFile.expiresAt ? new Date(editFile.expiresAt).toISOString().slice(0,16) : ""} /><input name="password" type="password" placeholder="New password (leave empty to remove)" /><div className="qr-options"><label>QR color<input type="color" name="foreground" defaultValue={editFile.qrSettings?.foreground || "#17113b"} /></label><label>Background<input type="color" name="background" defaultValue={editFile.qrSettings?.background || "#ffffff"} /></label><select name="qrSize" defaultValue={editFile.qrSettings?.size || 260}><option value="180">Small</option><option value="260">Medium</option><option value="360">Large</option><option value="520">Extra large</option></select></div><button type="submit" className="primary-button">Save changes</button><button type="button" onClick={() => setEditFile(null)}>Cancel</button></form></dialog>}
+    </div>
   );
 }

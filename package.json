@@ -1,0 +1,9 @@
+{
+  "name": "qr-capsule",
+  "private": true,
+  "scripts": {
+    "build": "npm ci --prefix frontend && npm run build --prefix frontend",
+    "start": "node backend/server.js",
+    "install:all": "npm ci --prefix backend && npm ci --prefix frontend"
+  }
+}
