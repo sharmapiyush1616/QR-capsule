@@ -125,7 +125,18 @@ async function canManage(request, capsule) {
   return Boolean(payload && String(capsule.ownerId) === payload.userId);
 }
 
-app.get("/", (_request, response) => response.json({ message: "QR CAPSULE API is running" }));
+app.get("/", (request, response, next) => {
+  const frontendIndex = path.resolve(__dirname, "..", "frontend", "dist", "index.html");
+  if (fs.existsSync(frontendIndex) && process.env.NODE_ENV === "production") {
+    return response.sendFile(frontendIndex);
+  }
+  if (process.env.NODE_ENV === "production") return next();
+  return response.json({ message: "QR CAPSULE API is running" });
+});
+
+app.get("/api/health", (_request, response) => {
+  response.json({ message: "QR CAPSULE API is running", status: "ok" });
+});
 
 app.post("/auth/register", async (request, response, next) => {
   try {
