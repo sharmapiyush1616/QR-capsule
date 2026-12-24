@@ -207,6 +207,20 @@ function localSuggestions(text, title = "") {
   };
 }
 
+function localChatAnswer(context, question) {
+  const sentences = context.replace(/\s+/g, " ").split(/[.!?]+/).map((item) => item.trim()).filter((item) => item.length > 12);
+  if (!sentences.length) return "This capsule does not contain enough readable text to answer the question.";
+  const questionWords = question.toLowerCase().replace(/[^a-z0-9\s]/g, " ").split(/\s+/).filter((word) => word.length > 3);
+  const ranked = sentences.map((sentence) => {
+    const lower = sentence.toLowerCase();
+    const score = questionWords.reduce((sum, word) => sum + (lower.includes(word) ? 1 : 0), 0);
+    return { sentence, score };
+  }).sort((a, b) => b.score - a.score);
+  const matches = ranked.filter((item) => item.score > 0).slice(0, 3).map((item) => item.sentence);
+  const answer = matches.length ? matches.join(". ") + "." : sentences.slice(0, 3).join(". ") + ".";
+  return `Local AI summary: ${answer}`;
+}
+
 async function suggestMetadata(text, title = "") {
   const prompt = `Analyze this capsule content and return JSON with:
 - title: concise useful title
@@ -267,7 +281,7 @@ app.post("/ai/suggest", async (request, response, next) => {
     const text = String(request.body.text || request.body.description || "");
     const result = await suggestMetadata(text, String(request.body.title || ""));
     const moderation = await moderateText(text);
-    response.json({ ...result, moderation });
+    response.json({ ...result, moderation, provider: process.env.OPENAI_API_KEY ? "openai" : "local" });
   } catch (error) {
     next(error);
   }
@@ -470,15 +484,13 @@ app.post("/capsules/:filename/ai/chat", authRequired, async (request, response, 
       console.warn("AI chat fallback:", error.message);
     }
     if (!answer) {
-      answer = context
-        ? `I found related capsule context, but no AI API key is configured. Your question: "${question}". Relevant context: ${context.slice(0, 500)}`
-        : "No AI API key is configured and this capsule has no readable context yet.";
+      answer = localChatAnswer(context, question);
     }
     capsule.aiChat.push({ role: "user", content: question });
     capsule.aiChat.push({ role: "assistant", content: answer });
     if (capsule.aiChat.length > 40) capsule.aiChat = capsule.aiChat.slice(-40);
     await capsule.save();
-    response.json({ answer, history: capsule.aiChat });
+    response.json({ answer, provider: answer.startsWith("Local AI summary:") ? "local" : "openai", history: capsule.aiChat });
   } catch (error) {
     next(error);
   }

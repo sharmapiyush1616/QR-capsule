@@ -313,7 +313,7 @@ export default function App() {
                   <label>Size<select name="qrSize" defaultValue="260"><option value="180">Small</option><option value="260">Medium</option><option value="360">Large</option><option value="520">Extra large</option></select></label>
                 </div>
                 <button type="button" className="ai-button" onClick={improveWithAI} disabled={aiLoading}>{aiLoading ? "Thinking..." : "✨ Improve with AI"}</button>
-                {aiResult && <div className="ai-note"><strong>AI suggestion</strong><span>{aiResult.summary}</span><small>Safety: {aiResult.moderation?.risk || "low"} risk</small></div>}
+                {aiResult && <div className="ai-note"><strong>{aiResult.provider === "openai" ? "OpenAI suggestion" : "Local AI suggestion"}</strong><span>{aiResult.summary}</span><small>Safety: {aiResult.moderation?.risk || "low"} risk</small></div>}
                 <button className="primary-button" type="submit" disabled={loading}>{loading ? "Creating..." : "Create capsule"} <span>→</span></button>
               </form>
             </div>
