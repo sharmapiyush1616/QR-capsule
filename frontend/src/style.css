@@ -65,6 +65,12 @@ button { cursor: pointer; }
 .qr-options input { height: 44px; padding: 5px; }
 .primary-button { border: 0; border-radius: 11px; background: linear-gradient(135deg, var(--primary), var(--primary-2)); color: white; min-height: 46px; padding: 12px 18px; font-weight: 800; }
 .primary-button span { float: right; }
+.ai-button { border: 1px solid rgba(116,101,255,.35); border-radius: 10px; background: rgba(116,101,255,.10); color: #b8afff; min-height: 42px; font-weight: 800; }
+.ai-note { display: grid; gap: 4px; border: 1px solid rgba(116,101,255,.18); border-radius: 10px; padding: 10px 12px; background: rgba(116,101,255,.06); color: var(--muted); font-size: 13px; }
+.ai-note strong { color: var(--text); }
+.ai-actions { display: grid; grid-template-columns: repeat(3,1fr); gap: 7px; }
+.ai-actions button { border: 1px solid var(--line); border-radius: 9px; background: var(--panel-2); color: var(--text); padding: 9px 5px; font-size: 12px; }
+.ai-answer { max-height: 260px; overflow: auto; white-space: pre-wrap; text-align: left; border: 1px solid var(--line); border-radius: 10px; background: var(--panel-2); color: var(--text); padding: 12px; font: 14px/1.5 "DM Sans", sans-serif; }
 
 .preview-card { padding: 18px; height: fit-content; }
 .preview-heading { display: flex; justify-content: space-between; font-size: 13px; color: var(--muted); }
@@ -109,7 +115,7 @@ button { cursor: pointer; }
 .file-meta { display: flex; justify-content: space-between; color: var(--muted); font-size: 12px; }
 .tag-list { display: flex; flex-wrap: wrap; gap: 5px; min-height: 29px; margin: 12px 0; }
 .tag-list span { background: var(--panel-2); border-radius: 999px; padding: 5px 8px; color: var(--muted); font-size: 11px; }
-.card-actions { display: grid; grid-template-columns: repeat(4, 1fr); gap: 5px; }
+.card-actions { display: grid; grid-template-columns: repeat(5, 1fr); gap: 5px; }
 .card-actions a, .card-actions button { border: 0; border-radius: 8px; background: var(--panel-2); color: var(--text); text-decoration: none; text-align: center; padding: 8px 5px; font-size: 12px; }
 .card-actions .danger { color: var(--danger); }
 .card-qr { width: 120px; display: block; margin: 14px auto 0; border: 5px solid white; border-radius: 10px; }

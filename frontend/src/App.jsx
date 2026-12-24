@@ -22,6 +22,11 @@ export default function App() {
   const [notifications, setNotifications] = useState([]);
   const [loading, setLoading] = useState(false);
   const [sharingStatus, setSharingStatus] = useState("public");
+  const [aiResult, setAiResult] = useState(null);
+  const [aiLoading, setAiLoading] = useState(false);
+  const [aiFile, setAiFile] = useState(null);
+  const [aiChatMessage, setAiChatMessage] = useState("");
+  const [aiChatAnswer, setAiChatAnswer] = useState("");
 
   const headers = () => session ? { "X-Session-Token": session } : {};
 
@@ -119,6 +124,65 @@ export default function App() {
       loadFiles();
     } catch (error) {
       setNotifications((items) => [{ id: Date.now(), text: error.message, kind: "error" }, ...items]);
+    }
+  }
+
+  async function improveWithAI(event) {
+    const form = event.currentTarget.form;
+    const formData = new FormData(form);
+    setAiLoading(true);
+    try {
+      const text = createType === "text"
+        ? String(formData.get("text") || "")
+        : `${formData.get("title") || ""}\n${formData.get("description") || ""}\n${formData.get("tags") || ""}`;
+      const result = await api("/ai/suggest", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ title: formData.get("title"), text }),
+      });
+      setAiResult(result);
+      if (result.title) form.querySelector('[name="title"]').value = result.title;
+      if (result.description) form.querySelector('[name="description"]').value = result.description;
+      if (createType !== "text" && result.tags?.length) form.querySelector('[name="tags"]').value = result.tags.join(", ");
+      if (result.collection) form.querySelector('[name="collection"]').value = result.collection;
+    } catch (error) {
+      setNotifications((items) => [{ id: Date.now(), text: error.message, kind: "error" }, ...items]);
+    } finally {
+      setAiLoading(false);
+    }
+  }
+
+  async function analyzeCapsule(file, action = "analyze") {
+    setAiFile(file);
+    setAiChatAnswer("");
+    try {
+      if (action === "ocr") {
+        setAiChatAnswer((await api(`/capsules/${encodeURIComponent(file.filename)}/ai/ocr`, { method: "POST" })).text);
+      } else if (action === "recommend") {
+        const data = await api(`/capsules/${encodeURIComponent(file.filename)}/ai/recommendations`);
+        setAiChatAnswer(data.recommendations.map((item) => item.capsule.title).join("\n") || "No related capsules found.");
+      } else {
+        const data = await api(`/capsules/${encodeURIComponent(file.filename)}/ai/analyze`, { method: "POST" });
+        setAiChatAnswer(`${data.summary}\n\nTags: ${(data.tags || []).join(", ")}\nCollection: ${data.collection}\nSafety: ${data.moderation?.risk || "unknown"} risk`);
+      }
+    } catch (error) {
+      setAiChatAnswer(error.message);
+    }
+  }
+
+  async function chatWithCapsule(event) {
+    event.preventDefault();
+    if (!aiFile || !aiChatMessage.trim()) return;
+    try {
+      const data = await api(`/capsules/${encodeURIComponent(aiFile.filename)}/ai/chat`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ message: aiChatMessage }),
+      });
+      setAiChatAnswer(data.answer);
+      setAiChatMessage("");
+    } catch (error) {
+      setAiChatAnswer(error.message);
     }
   }
 
@@ -248,6 +312,8 @@ export default function App() {
                   <label>Background<input type="color" name="background" defaultValue="#ffffff" /></label>
                   <label>Size<select name="qrSize" defaultValue="260"><option value="180">Small</option><option value="260">Medium</option><option value="360">Large</option><option value="520">Extra large</option></select></label>
                 </div>
+                <button type="button" className="ai-button" onClick={improveWithAI} disabled={aiLoading}>{aiLoading ? "Thinking..." : "✨ Improve with AI"}</button>
+                {aiResult && <div className="ai-note"><strong>AI suggestion</strong><span>{aiResult.summary}</span><small>Safety: {aiResult.moderation?.risk || "low"} risk</small></div>}
                 <button className="primary-button" type="submit" disabled={loading}>{loading ? "Creating..." : "Create capsule"} <span>→</span></button>
               </form>
             </div>
@@ -293,7 +359,7 @@ export default function App() {
                 <h3>{file.title}</h3><p>{file.description || "No description"}</p>
                 <div className="file-meta"><span>{file.collection || "Unsorted"}</span><span>{file.viewCount || 0} views</span></div>
                 <div className="tag-list">{file.tags.map((tag) => <span key={tag}>{tag}</span>)}</div>
-                <div className="card-actions"><a href={file.fileLink} target="_blank" rel="noreferrer">Open</a><button onClick={() => regenerate(file.filename)}>QR</button><button onClick={() => setEditFile(file)}>Edit</button><button className="danger" onClick={() => deleteFile(file.filename)}>Delete</button></div>
+                <div className="card-actions"><a href={file.fileLink} target="_blank" rel="noreferrer">Open</a><button onClick={() => analyzeCapsule(file)}>AI</button><button onClick={() => regenerate(file.filename)}>QR</button><button onClick={() => setEditFile(file)}>Edit</button><button className="danger" onClick={() => deleteFile(file.filename)}>Delete</button></div>
                 {file.qrLink && <img className="card-qr" src={`${file.qrLink}?t=${Date.now()}`} alt="QR code" />}
               </article>
             ))}</div>}
@@ -304,6 +370,7 @@ export default function App() {
       {authOpen && <dialog open><form onSubmit={authenticate} className="modal-form"><h2>{authMode === "login" ? "Welcome back" : "Create account"}</h2>{authMode === "register" && <input name="name" placeholder="Name" required />}<input name="email" type="email" placeholder="Email" required /><input name="password" type="password" placeholder="Password" minLength="8" required /><button type="submit" className="primary-button">{authMode === "login" ? "Sign in" : "Create account"}</button><button type="button" onClick={() => setAuthMode(authMode === "login" ? "register" : "login")}>{authMode === "login" ? "Create an account" : "Already registered?"}</button><button type="button" onClick={() => setAuthOpen(false)}>Close</button></form></dialog>}
 
       {editFile && <dialog open><form onSubmit={saveEdit} className="modal-form"><h2>Edit capsule</h2><input name="title" defaultValue={editFile.title} required /><textarea name="description" defaultValue={editFile.description} /><input name="category" defaultValue={editFile.category} /><input name="collection" defaultValue={editFile.collection} /><input name="tags" defaultValue={(editFile.tags || []).join(", ")} /><select name="sharingStatus" defaultValue={editFile.sharingStatus}><option value="public">Public</option><option value="private">Private</option></select><input name="expiresAt" type="datetime-local" defaultValue={editFile.expiresAt ? new Date(editFile.expiresAt).toISOString().slice(0,16) : ""} /><input name="password" type="password" placeholder="New password (leave empty to remove)" /><div className="qr-options"><label>QR color<input type="color" name="foreground" defaultValue={editFile.qrSettings?.foreground || "#17113b"} /></label><label>Background<input type="color" name="background" defaultValue={editFile.qrSettings?.background || "#ffffff"} /></label><select name="qrSize" defaultValue={editFile.qrSettings?.size || 260}><option value="180">Small</option><option value="260">Medium</option><option value="360">Large</option><option value="520">Extra large</option></select></div><button type="submit" className="primary-button">Save changes</button><button type="button" onClick={() => setEditFile(null)}>Cancel</button></form></dialog>}
+      {aiFile && <dialog open><form onSubmit={chatWithCapsule} className="modal-form ai-modal"><h2>AI · {aiFile.title}</h2><div className="ai-actions"><button type="button" onClick={() => analyzeCapsule(aiFile, "analyze")}>Summarize & tag</button><button type="button" onClick={() => analyzeCapsule(aiFile, "ocr")}>Extract text</button><button type="button" onClick={() => analyzeCapsule(aiFile, "recommend")}>Recommendations</button></div>{aiChatAnswer && <pre className="ai-answer">{aiChatAnswer}</pre>}<input value={aiChatMessage} onChange={(event) => setAiChatMessage(event.target.value)} placeholder="Ask about this capsule..." /><button type="submit" className="primary-button">Ask AI</button><button type="button" onClick={() => setAiFile(null)}>Close</button></form></dialog>}
     </div>
   );
 }

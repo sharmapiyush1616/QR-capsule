@@ -66,6 +66,12 @@ const capsuleSchema = new mongoose.Schema({
     background: { type: String, default: "#ffffff" },
     size: { type: Number, default: 260 },
   },
+  aiSummary: { type: String, default: "" },
+  aiTags: { type: [String], default: [] },
+  aiSuggestedCollection: { type: String, default: "" },
+  aiModeration: { type: mongoose.Schema.Types.Mixed, default: null },
+  aiOcrText: { type: String, default: "" },
+  aiChat: { type: [{ role: String, content: String, createdAt: { type: Date, default: Date.now } }], default: [] },
 }, { timestamps: true, suppressReservedKeysWarning: true });
 
 capsuleSchema.index({ title: "text", description: "text", originalFilename: "text", tags: "text" });
@@ -156,6 +162,112 @@ app.post("/auth/register", async (request, response, next) => {
       sessionToken,
       user: { id: String(user._id), name: user.name, email: user.email },
     });
+  } catch (error) {
+    next(error);
+  }
+});
+
+async function openAiChat(messages, options = {}) {
+  const apiKey = process.env.OPENAI_API_KEY;
+  if (!apiKey) return null;
+  const model = process.env.OPENAI_MODEL || "gpt-4o-mini";
+  const result = await fetch("https://api.openai.com/v1/chat/completions", {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Authorization: `Bearer ${apiKey}` },
+    body: JSON.stringify({
+      model,
+      temperature: options.temperature ?? 0.3,
+      max_tokens: options.maxTokens ?? 500,
+      response_format: options.json ? { type: "json_object" } : undefined,
+      messages,
+    }),
+  });
+  if (!result.ok) {
+    const detail = await result.text();
+    throw new Error(`OpenAI request failed (${result.status}): ${detail.slice(0, 300)}`);
+  }
+  const data = await result.json();
+  return data.choices?.[0]?.message?.content?.trim() || "";
+}
+
+function localSuggestions(text, title = "") {
+  const source = `${title} ${text}`.trim();
+  const words = source.toLowerCase().replace(/[^a-z0-9\s]/g, " ").split(/\s+/).filter((word) => word.length > 3);
+  const stop = new Set(["this", "that", "with", "from", "have", "your", "about", "capsule", "file"]);
+  const counts = new Map();
+  for (const word of words) if (!stop.has(word)) counts.set(word, (counts.get(word) || 0) + 1);
+  const tags = [...counts.entries()].sort((a, b) => b[1] - a[1]).slice(0, 5).map(([word]) => word);
+  const clean = text.replace(/\s+/g, " ").trim();
+  return {
+    title: title || (clean ? clean.slice(0, 48) : "Untitled capsule"),
+    description: clean ? clean.slice(0, 180) : "Shared with QR Capsule",
+    summary: clean ? clean.slice(0, 240) : "No content available.",
+    tags,
+    collection: tags.includes("study") || tags.includes("notes") ? "Study" : tags.includes("work") ? "Work" : "General",
+  };
+}
+
+async function suggestMetadata(text, title = "") {
+  const prompt = `Analyze this capsule content and return JSON with:
+- title: concise useful title
+- description: 1-2 sentence description
+- summary: concise summary
+- tags: array of 3-8 short lowercase tags
+- collection: one of Study, Work, Personal, General, or a specific useful collection name
+
+Title: ${title || "(none)"}
+Content: ${text.slice(0, 12000)}`;
+  try {
+    const answer = await openAiChat([
+      { role: "system", content: "Return only valid JSON. Be concise and useful." },
+      { role: "user", content: prompt },
+    ], { json: true, maxTokens: 700 });
+    if (answer) {
+      const parsed = JSON.parse(answer);
+      return {
+        title: String(parsed.title || title).trim().slice(0, 100),
+        description: String(parsed.description || "").trim().slice(0, 300),
+        summary: String(parsed.summary || "").trim().slice(0, 500),
+        tags: Array.isArray(parsed.tags) ? parsed.tags.map((tag) => String(tag).toLowerCase().trim()).filter(Boolean).slice(0, 8) : [],
+        collection: String(parsed.collection || "General").trim().slice(0, 50),
+      };
+    }
+  } catch (error) {
+    console.warn("AI metadata fallback:", error.message);
+  }
+  return localSuggestions(text, title);
+}
+
+async function moderateText(text) {
+  const prompt = `Moderate the following content for harmful, abusive, explicit, scam, or sensitive private information.
+Return JSON: {"risk":"low|medium|high","reasons":[...],"safe":true|false,"recommendation":"..."}
+Content: ${text.slice(0, 12000)}`;
+  try {
+    const answer = await openAiChat([
+      { role: "system", content: "Content safety classifier. Return only valid JSON." },
+      { role: "user", content: prompt },
+    ], { json: true, maxTokens: 500 });
+    if (answer) return JSON.parse(answer);
+  } catch (error) {
+    console.warn("AI moderation fallback:", error.message);
+  }
+  const lowered = text.toLowerCase();
+  const risky = ["password", "credit card", "bank account", "otp", "ssn", "private key"];
+  const found = risky.filter((item) => lowered.includes(item));
+  return {
+    risk: found.length ? "medium" : "low",
+    reasons: found,
+    safe: found.length === 0,
+    recommendation: found.length ? "Review sensitive information before sharing." : "No obvious sensitive content detected.",
+  };
+}
+
+app.post("/ai/suggest", async (request, response, next) => {
+  try {
+    const text = String(request.body.text || request.body.description || "");
+    const result = await suggestMetadata(text, String(request.body.title || ""));
+    const moderation = await moderateText(text);
+    response.json({ ...result, moderation });
   } catch (error) {
     next(error);
   }
@@ -308,6 +420,139 @@ app.post("/upload-text", async (request, response, next) => {
       qrSettings,
     });
     response.status(201).json({ message: "Text capsule created", fileLink: viewUrl, qrLink: `${baseUrl(request)}/files/${encodeURIComponent(qrFilename)}` });
+  } catch (error) {
+    next(error);
+  }
+});
+
+app.post("/capsules/:filename/ai/analyze", authRequired, async (request, response, next) => {
+  try {
+    const capsule = await Capsule.findOne({ storedFilename: request.params.filename, ownerId: request.userId });
+    if (!capsule) return response.status(404).json({ detail: "Capsule not found" });
+    let text = capsule.capsuleType === "text" ? capsule.content : "";
+    if (!text && capsule.capsuleType === "link") text = `${capsule.title}\n${capsule.url}\n${capsule.description}`;
+    if (!text) text = `${capsule.title}\n${capsule.description}\n${capsule.originalFilename}\n${capsule.aiOcrText}`;
+    const metadata = await suggestMetadata(text, capsule.title);
+    const moderation = await moderateText(text);
+    capsule.aiSummary = metadata.summary;
+    capsule.aiTags = metadata.tags;
+    capsule.aiSuggestedCollection = metadata.collection;
+    capsule.aiModeration = moderation;
+    await capsule.save();
+    response.json({ ...metadata, moderation });
+  } catch (error) {
+    next(error);
+  }
+});
+
+app.post("/capsules/:filename/ai/chat", authRequired, async (request, response, next) => {
+  try {
+    const capsule = await Capsule.findOne({ storedFilename: request.params.filename, ownerId: request.userId });
+    if (!capsule) return response.status(404).json({ detail: "Capsule not found" });
+    const question = String(request.body.message || "").trim();
+    if (!question) return response.status(422).json({ detail: "Message is required" });
+    const context = [
+      capsule.title,
+      capsule.description,
+      capsule.url,
+      capsule.content,
+      capsule.aiSummary,
+      capsule.aiOcrText,
+    ].filter(Boolean).join("\n").slice(0, 12000);
+    let answer = "";
+    try {
+      answer = await openAiChat([
+        { role: "system", content: "You are a helpful assistant answering questions only from the provided capsule context. If the context does not contain the answer, say so clearly." },
+        { role: "user", content: `Capsule context:\n${context}\n\nQuestion: ${question}` },
+      ], { maxTokens: 700 });
+    } catch (error) {
+      answer = "";
+      console.warn("AI chat fallback:", error.message);
+    }
+    if (!answer) {
+      answer = context
+        ? `I found related capsule context, but no AI API key is configured. Your question: "${question}". Relevant context: ${context.slice(0, 500)}`
+        : "No AI API key is configured and this capsule has no readable context yet.";
+    }
+    capsule.aiChat.push({ role: "user", content: question });
+    capsule.aiChat.push({ role: "assistant", content: answer });
+    if (capsule.aiChat.length > 40) capsule.aiChat = capsule.aiChat.slice(-40);
+    await capsule.save();
+    response.json({ answer, history: capsule.aiChat });
+  } catch (error) {
+    next(error);
+  }
+});
+
+app.post("/capsules/:filename/ai/ocr", authRequired, async (request, response, next) => {
+  try {
+    const capsule = await Capsule.findOne({ storedFilename: request.params.filename, ownerId: request.userId });
+    if (!capsule) return response.status(404).json({ detail: "Capsule not found" });
+    const filePath = path.join(uploadDir, capsule.storedFilename);
+    if (!fs.existsSync(filePath)) return response.status(404).json({ detail: "File not found" });
+
+    let text = "";
+    if (capsule.mimeType === "application/pdf") {
+      const pdfParseModule = await import("pdf-parse");
+      const pdfParse = pdfParseModule.default || pdfParseModule;
+      const parsed = await pdfParse(fs.readFileSync(filePath));
+      text = String(parsed.text || "").trim();
+    } else if (capsule.mimeType.startsWith("text/")) {
+      text = fs.readFileSync(filePath, "utf8");
+    } else if (capsule.mimeType.startsWith("image/") && process.env.OPENAI_API_KEY) {
+      const base64 = fs.readFileSync(filePath).toString("base64");
+      text = await openAiVisionText(capsule.mimeType, base64);
+    }
+
+    if (!text) text = "No readable text was found in this capsule.";
+    const metadata = await suggestMetadata(text, capsule.title);
+    const moderation = await moderateText(text);
+    capsule.aiOcrText = text.slice(0, 50000);
+    capsule.aiSummary = metadata.summary;
+    capsule.aiTags = metadata.tags;
+    capsule.aiSuggestedCollection = metadata.collection;
+    capsule.aiModeration = moderation;
+    await capsule.save();
+    response.json({ text: capsule.aiOcrText, ...metadata, moderation });
+  } catch (error) {
+    next(error);
+  }
+});
+
+async function openAiVisionText(mimeType, base64) {
+  const apiKey = process.env.OPENAI_API_KEY;
+  const result = await fetch("https://api.openai.com/v1/chat/completions", {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Authorization: `Bearer ${apiKey}` },
+    body: JSON.stringify({
+      model: process.env.OPENAI_VISION_MODEL || "gpt-4o-mini",
+      max_tokens: 1200,
+      messages: [{
+        role: "user",
+        content: [
+          { type: "text", text: "Extract all readable text from this image. Preserve useful structure and return plain text only." },
+          { type: "image_url", image_url: { url: `data:${mimeType};base64,${base64}` } },
+        ],
+      }],
+    }),
+  });
+  if (!result.ok) throw new Error(`OpenAI OCR failed (${result.status})`);
+  const data = await result.json();
+  return data.choices?.[0]?.message?.content?.trim() || "";
+}
+
+app.get("/capsules/:filename/ai/recommendations", authRequired, async (request, response, next) => {
+  try {
+    const capsule = await Capsule.findOne({ storedFilename: request.params.filename, ownerId: request.userId });
+    if (!capsule) return response.status(404).json({ detail: "Capsule not found" });
+    const others = await Capsule.find({ ownerId: request.userId, storedFilename: { $ne: capsule.storedFilename } }).limit(30);
+    const source = new Set([...(capsule.tags || []), ...(capsule.aiTags || []), capsule.category, capsule.collection].map((value) => String(value || "").toLowerCase()).filter(Boolean));
+    const recommendations = others.map((item) => {
+      const values = new Set([...(item.tags || []), ...(item.aiTags || []), item.category, item.collection].map((value) => String(value || "").toLower()));
+      const score = [...source].reduce((sum, value) => sum + (values.has(value) ? 1 : 0), 0);
+      return { capsule: serializeCapsule(item, request), score };
+    }).sort((a, b) => b.score - a.score).slice(0, 6);
+    response.json({ recommendations });
   } catch (error) {
     next(error);
   }
@@ -591,6 +836,12 @@ function serializeCapsule(capsule, request) {
     viewCount: capsule.viewCount,
     downloadCount: capsule.downloadCount,
     qrSettings: capsule.qrSettings,
+    aiSummary: capsule.aiSummary,
+    aiTags: capsule.aiTags,
+    aiSuggestedCollection: capsule.aiSuggestedCollection,
+    aiModeration: capsule.aiModeration,
+    aiOcrText: capsule.aiOcrText,
+    aiChat: capsule.aiChat,
     fileType: capsule.fileType,
     mimeType: capsule.mimeType,
     fileSize: capsule.fileSize,
