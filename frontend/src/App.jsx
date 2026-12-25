@@ -65,33 +65,33 @@ export default function App() {
     } catch (error) {
       setNotifications((items) => [{ id: Date.now(), text: error.message, kind: "error" }, ...items]);
     }
+  }
 
-    async function loadAiStudio() {
-      if (!session) return;
-      setAiStudioLoading(true);
-      try {
-        setAiStudio(await api("/ai/workspace/analyze"));
-      } catch (error) {
-        setNotifications((items) => [{ id: Date.now(), text: error.message, kind: "error" }, ...items]);
-      } finally {
-        setAiStudioLoading(false);
-      }
+  async function loadAiStudio() {
+    if (!session) return;
+    setAiStudioLoading(true);
+    try {
+      setAiStudio(await api("/ai/workspace/analyze"));
+    } catch (error) {
+      setNotifications((items) => [{ id: Date.now(), text: error.message, kind: "error" }, ...items]);
+    } finally {
+      setAiStudioLoading(false);
     }
+  }
 
-    async function runAiSearch() {
-      if (!query.trim()) {
-        setAiSearchResults(null);
-        loadFiles();
-        return;
-      }
-      setAiSearchLoading(true);
-      try {
-        setAiSearchResults(await api(`/ai/search?q=${encodeURIComponent(query)}`));
-      } catch (error) {
-        setNotifications((items) => [{ id: Date.now(), text: error.message, kind: "error" }, ...items]);
-      } finally {
-        setAiSearchLoading(false);
-      }
+  async function runAiSearch() {
+    if (!query.trim()) {
+      setAiSearchResults(null);
+      loadFiles();
+      return;
+    }
+    setAiSearchLoading(true);
+    try {
+      setAiSearchResults(await api(`/ai/search?q=${encodeURIComponent(query)}`));
+    } catch (error) {
+      setNotifications((items) => [{ id: Date.now(), text: error.message, kind: "error" }, ...items]);
+    } finally {
+      setAiSearchLoading(false);
     }
   }
 
