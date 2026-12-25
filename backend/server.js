@@ -221,6 +221,72 @@ function localChatAnswer(context, question) {
   return `Local AI summary: ${answer}`;
 }
 
+function localSummarize(text) {
+  const clean = String(text || "").replace(/\s+/g, " ").trim();
+  if (!clean) return "No readable content is available to summarize.";
+  const sentences = clean.split(/[.!?\n]+/).map((item) => item.trim()).filter((item) => item.length > 18);
+  if (!sentences.length) return clean.slice(0, 500);
+  return sentences.slice(0, 3).join(". ") + (sentences.length > 1 ? "." : "");
+}
+
+async function extractCapsuleText(capsule) {
+  if (capsule.capsuleType === "text") return capsule.content || "";
+  if (capsule.capsuleType === "link") return `${capsule.title || ""}\n${capsule.description || ""}\n${capsule.url || ""}`;
+  if (capsule.aiOcrText) return capsule.aiOcrText;
+  const filePath = path.join(uploadDir, capsule.storedFilename);
+  if (!fs.existsSync(filePath)) return "";
+  if (capsule.mimeType === "application/pdf") {
+    const pdfParseModule = await import("pdf-parse");
+    const pdfParse = pdfParseModule.default || pdfParseModule;
+    const parsed = await pdfParse(fs.readFileSync(filePath));
+    return String(parsed.text || "").trim();
+  }
+  if (capsule.mimeType?.startsWith("text/")) return fs.readFileSync(filePath, "utf8");
+  if (capsule.mimeType?.startsWith("image/") && process.env.OPENAI_API_KEY) {
+    const base64 = fs.readFileSync(filePath).toString("base64");
+    return openAiVisionText(capsule.mimeType, base64);
+  }
+  return `${capsule.title || ""}\n${capsule.description || ""}\n${capsule.originalFilename || ""}`;
+}
+
+const basicTranslations = {
+  hi: { "hello": "नमस्ते", "thank you": "धन्यवाद", "important": "महत्वपूर्ण", "welcome": "स्वागत है", "please": "कृपया", "summary": "सारांश", "document": "दस्तावेज़", "information": "जानकारी", "study": "अध्ययन", "work": "काम", "personal": "व्यक्तिगत", "general": "सामान्य", "today": "आज", "tomorrow": "कल", "your": "आपका", "our": "हमारा", "my": "मेरा", "this": "यह", "that": "वह", "is": "है", "are": "हैं", "and": "और", "for": "के लिए", "with": "के साथ", "from": "से" },
+  es: { "hello": "hola", "thank you": "gracias", "important": "importante", "welcome": "bienvenido", "please": "por favor", "summary": "resumen", "document": "documento", "information": "información", "study": "estudio", "work": "trabajo", "personal": "personal", "general": "general", "today": "hoy", "tomorrow": "mañana", "your": "tu", "our": "nuestro", "my": "mi", "this": "esto", "that": "eso", "is": "es", "are": "son", "and": "y", "for": "para", "with": "con", "from": "de" },
+  fr: { "hello": "bonjour", "thank you": "merci", "important": "important", "welcome": "bienvenue", "please": "s'il vous plaît", "summary": "résumé", "document": "document", "information": "information", "study": "étude", "work": "travail", "personal": "personnel", "general": "général", "today": "aujourd'hui", "tomorrow": "demain", "your": "votre", "our": "notre", "my": "mon", "this": "ceci", "that": "cela", "is": "est", "are": "sont", "and": "et", "for": "pour", "with": "avec", "from": "de" },
+};
+
+async function aiSummarizeOrTranslate(text, action, language = "English") {
+  if (!String(text || "").trim()) throw new Error("No readable text is available.");
+  if (action === "translate") {
+    try {
+      const answer = await openAiChat([
+        { role: "system", content: `Translate accurately to ${language}. Preserve names, numbers, links and document structure. Return only the translation.` },
+        { role: "user", content: text.slice(0, 12000) },
+      ], { maxTokens: 1600 });
+      if (answer) return { output: answer, provider: "openai" };
+    } catch (error) {
+      console.warn("AI translation fallback:", error.message);
+    }
+    const languageCode = { Hindi: "hi", Spanish: "es", French: "fr" }[language];
+    if (languageCode && basicTranslations[languageCode]) {
+      const dictionary = basicTranslations[languageCode];
+      const translated = text.replace(/\b[a-z][a-z'-]*\b/gi, (word) => dictionary[word.toLowerCase()] || word);
+      return { output: translated, provider: "local-basic" };
+    }
+    return { output: text, provider: "local-basic" };
+  }
+  try {
+    const answer = await openAiChat([
+      { role: "system", content: "Create a clear, accurate summary of the capsule content. Include 3-5 concise bullet points and a one-sentence takeaway. Return only the summary." },
+      { role: "user", content: text.slice(0, 12000) },
+    ], { maxTokens: 800 });
+    if (answer) return { output: answer, provider: "openai" };
+  } catch (error) {
+    console.warn("AI summary fallback:", error.message);
+  }
+  return { output: localSummarize(text), provider: "local" };
+}
+
 function semanticTokens(value) {
   const stopWords = new Set(["about", "capsule", "from", "have", "that", "this", "with", "your", "what", "which", "where", "when"]);
   return new Set(String(value || "")
@@ -638,6 +704,40 @@ app.post("/capsules/:filename/ai/chat", authRequired, async (request, response, 
   }
 });
 
+app.post("/capsules/:filename/ai/action", authRequired, async (request, response, next) => {
+  try {
+    const capsule = await Capsule.findOne({ storedFilename: request.params.filename, ownerId: request.userId });
+    if (!capsule) return response.status(404).json({ detail: "Capsule not found" });
+    const action = request.body.action === "translate" ? "translate" : "summarize";
+    const language = String(request.body.language || "English").slice(0, 40);
+    const text = await extractCapsuleText(capsule);
+    const result = await aiSummarizeOrTranslate(text, action, language);
+    if (action === "summarize") {
+      capsule.aiSummary = result.output.slice(0, 500);
+      await capsule.save();
+    }
+    response.json({ action, language, ...result });
+  } catch (error) {
+    next(error);
+  }
+});
+
+app.post("/capsules/:filename/ai/public-action", async (request, response, next) => {
+  try {
+    const capsule = await Capsule.findOne({ storedFilename: request.params.filename });
+    if (!capsule) return response.status(404).json({ detail: "Capsule not found" });
+    if (!(await passProtectedCapsule(capsule, request))) return response.status(401).json({ detail: "Capsule password required" });
+    if (capsule.expiresAt && new Date(capsule.expiresAt) < new Date()) return response.status(410).json({ detail: "This capsule has expired" });
+    const action = request.body.action === "translate" ? "translate" : "summarize";
+    const language = String(request.body.language || "English").slice(0, 40);
+    const text = await extractCapsuleText(capsule);
+    const result = await aiSummarizeOrTranslate(text, action, language);
+    response.json({ action, language, ...result });
+  } catch (error) {
+    next(error);
+  }
+});
+
 app.post("/capsules/:filename/ai/ocr", authRequired, async (request, response, next) => {
   try {
     const capsule = await Capsule.findOne({ storedFilename: request.params.filename, ownerId: request.userId });
@@ -926,7 +1026,12 @@ app.get("/view/:filename", async (request, response, next) => {
 
     const title = escapeHtml(capsule?.title || filename);
     const description = escapeHtml(capsule?.description || "");
-    response.type("html").send(`<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>QR CAPSULE</title><style>body{margin:0;font-family:Arial,sans-serif;background:#0b1024;color:white;text-align:center;padding:30px 16px}main{max-width:900px;margin:auto}.card{background:#171b38;border-radius:18px;padding:24px}h1{color:#9d8cff}img,video,iframe{width:100%;max-height:520px;border:0;border-radius:12px;background:white}a{display:inline-block;margin-top:20px;background:linear-gradient(90deg,#536dfe,#a855f7);color:white;text-decoration:none;padding:13px 22px;border-radius:10px;font-weight:bold}.unsupported{padding:50px 20px;background:#242950;border-radius:12px}</style></head><body><main><div class="card"><h1>QR CAPSULE</h1><h2>${title}</h2><p>${description}</p>${preview}<br><a href="/download/${encodeURIComponent(filename)}" download>Download File</a></div></main></body></html>`);
+    const aiPanel = `<section class="ai-panel"><div class="ai-heading"><div><span>AI CAPSULE ASSISTANT</span><h3>Understand this capsule</h3></div><b id="aiProvider">Ready</b></div><div class="ai-tools"><button id="summarizeButton" type="button">✦ Summarize</button><select id="language" aria-label="Translation language"><option value="Hindi">Hindi</option><option value="English">English</option><option value="Spanish">Spanish</option><option value="French">French</option><option value="German">German</option></select><button id="translateButton" type="button">Translate</button></div><pre id="aiOutput" hidden></pre></section>`;
+    response.type("html").send(`<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>QR CAPSULE</title><style>body{margin:0;font-family:Arial,sans-serif;background:#090d21;color:white;text-align:center;padding:30px 16px}main{max-width:900px;margin:auto}.card{background:#171b38;border-radius:18px;padding:24px}h1{color:#9d8cff}img,video,iframe{width:100%;max-height:520px;border:0;border-radius:12px;background:white}.download{display:inline-block;margin-top:20px;background:linear-gradient(90deg,#536dfe,#a855f7);color:white;text-decoration:none;padding:13px 22px;border-radius:10px;font-weight:bold}.unsupported{padding:50px 20px;background:#242950;border-radius:12px}.ai-panel{margin-top:18px;text-align:left;border:1px solid rgba(157,140,255,.22);border-radius:16px;background:#11162f;padding:16px}.ai-heading{display:flex;justify-content:space-between;align-items:center}.ai-heading span{color:#b6adff;font-size:10px;font-weight:bold;letter-spacing:1.5px}.ai-heading h3{margin:5px 0 0}.ai-heading b{color:#67ddb0;font-size:11px}.ai-tools{display:grid;grid-template-columns:1fr 1fr 1fr;gap:8px;margin-top:14px}.ai-tools button,.ai-tools select{min-height:42px;border:1px solid rgba(255,255,255,.1);border-radius:9px;background:#1b2142;color:white;padding:9px}.ai-tools button{cursor:pointer}.ai-tools button:first-child{background:linear-gradient(135deg,#7465ff,#9d75ff);border:0;font-weight:bold}#aiOutput{max-height:320px;overflow:auto;white-space:pre-wrap;text-align:left;margin:14px 0 0;border-radius:10px;background:#22284d;padding:14px;font:14px/1.55 Arial,sans-serif}@media(max-width:600px){.ai-tools{grid-template-columns:1fr}.card{padding:16px}}</style></head><body><main><div class="card"><h1>QR CAPSULE</h1><h2>${title}</h2><p>${description}</p>${preview}<br><a class="download" href="/download/${encodeURIComponent(filename)}" download>Download File</a>${aiPanel}</div></main><script>
+const output=document.getElementById('aiOutput'),provider=document.getElementById('aiProvider');
+async function runAI(action){const button=action==='summarize'?document.getElementById('summarizeButton'):document.getElementById('translateButton');button.disabled=true;output.hidden=false;output.textContent='AI is reading this capsule...';provider.textContent='Working';try{const result=await fetch('/capsules/${encodeURIComponent(filename)}/ai/public-action',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action,language:document.getElementById('language').value})});const data=await result.json();if(!result.ok)throw new Error(data.detail||'AI request failed');output.textContent=data.output;provider.textContent=data.provider==='openai'?'OpenAI':data.provider==='local-basic'?'Basic translation':'Local AI';}catch(error){output.textContent=error.message;provider.textContent='Unavailable';}finally{button.disabled=false;}}
+document.getElementById('summarizeButton').addEventListener('click',()=>runAI('summarize'));document.getElementById('translateButton').addEventListener('click',()=>runAI('translate'));
+</script></body></html>`);
   } catch (error) {
     next(error);
   }
