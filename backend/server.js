@@ -134,6 +134,7 @@ async function canManage(request, capsule) {
 app.get("/", (request, response, next) => {
   const frontendIndex = path.resolve(__dirname, "..", "frontend", "dist", "index.html");
   if (fs.existsSync(frontendIndex) && process.env.NODE_ENV === "production") {
+    response.setHeader("Cache-Control", "no-cache, no-store, must-revalidate");
     return response.sendFile(frontendIndex);
   }
   if (process.env.NODE_ENV === "production") return next();
@@ -1232,13 +1233,22 @@ async function migrateLegacyFiles() {
 
 const frontendDist = path.resolve(__dirname, "..", "frontend", "dist");
 if (fs.existsSync(frontendDist)) {
-  app.use(express.static(frontendDist));
+  app.use(express.static(frontendDist, {
+    setHeaders(response, filePath) {
+      if (filePath.endsWith("index.html") || filePath.endsWith("sw.js") || filePath.endsWith("manifest.webmanifest")) {
+        response.setHeader("Cache-Control", "no-cache, no-store, must-revalidate");
+      } else if (filePath.includes(`${path.sep}assets${path.sep}`)) {
+        response.setHeader("Cache-Control", "public, max-age=31536000, immutable");
+      }
+    },
+  }));
   app.use((request, response, next) => {
     if (request.method !== "GET" || request.path.startsWith("/auth") || request.path.startsWith("/capsules")
       || request.path.startsWith("/view") || request.path.startsWith("/files") || request.path.startsWith("/download")
       || request.path.startsWith("/dashboard") || request.path.startsWith("/unlock") || request.path.startsWith("/my-files")) {
       return next();
     }
+    response.setHeader("Cache-Control", "no-cache, no-store, must-revalidate");
     response.sendFile(path.join(frontendDist, "index.html"));
   });
 }
