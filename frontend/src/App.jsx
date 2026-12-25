@@ -27,6 +27,10 @@ export default function App() {
   const [aiFile, setAiFile] = useState(null);
   const [aiChatMessage, setAiChatMessage] = useState("");
   const [aiChatAnswer, setAiChatAnswer] = useState("");
+  const [aiStudio, setAiStudio] = useState(null);
+  const [aiStudioLoading, setAiStudioLoading] = useState(false);
+  const [aiSearchResults, setAiSearchResults] = useState(null);
+  const [aiSearchLoading, setAiSearchLoading] = useState(false);
 
   const headers = () => session ? { "X-Session-Token": session } : {};
 
@@ -60,6 +64,34 @@ export default function App() {
     } catch (error) {
       setNotifications((items) => [{ id: Date.now(), text: error.message, kind: "error" }, ...items]);
     }
+
+    async function loadAiStudio() {
+      if (!session) return;
+      setAiStudioLoading(true);
+      try {
+        setAiStudio(await api("/ai/workspace/analyze"));
+      } catch (error) {
+        setNotifications((items) => [{ id: Date.now(), text: error.message, kind: "error" }, ...items]);
+      } finally {
+        setAiStudioLoading(false);
+      }
+    }
+
+    async function runAiSearch() {
+      if (!query.trim()) {
+        setAiSearchResults(null);
+        loadFiles();
+        return;
+      }
+      setAiSearchLoading(true);
+      try {
+        setAiSearchResults(await api(`/ai/search?q=${encodeURIComponent(query)}`));
+      } catch (error) {
+        setNotifications((items) => [{ id: Date.now(), text: error.message, kind: "error" }, ...items]);
+      } finally {
+        setAiSearchLoading(false);
+      }
+    }
   }
 
   useEffect(() => {
@@ -70,6 +102,7 @@ export default function App() {
   useEffect(() => {
     if (page === "uploads" || page === "collections") loadFiles();
     if (page === "dashboard") loadDashboard();
+    if (page === "ai") loadAiStudio();
   }, [page, query, fileType, category, collection, sort, favoritesOnly, session]);
 
   async function createCapsule(event) {
@@ -258,6 +291,7 @@ export default function App() {
         <nav>
           <button className={page === "home" ? "active" : ""} onClick={() => setPage("home")}><span>⌂</span> Create</button>
           {session && <button className={page === "dashboard" ? "active" : ""} onClick={() => setPage("dashboard")}><span>▦</span> Dashboard</button>}
+          {session && <button className={page === "ai" ? "active" : ""} onClick={() => setPage("ai")}><span>✦</span> AI Studio</button>}
           <button className={page === "uploads" ? "active" : ""} onClick={() => setPage("uploads")}><span>▤</span> My Capsules</button>
           <button className={page === "collections" ? "active" : ""} onClick={() => setPage("collections")}><span>◇</span> Collections</button>
         </nav>
@@ -273,7 +307,7 @@ export default function App() {
         <header className="topbar">
           <div>
             <p className="eyebrow">QR CAPSULE</p>
-            <h1>{page === "home" ? "Create a capsule" : page === "dashboard" ? "Performance overview" : page === "collections" ? "Your collections" : "My capsules"}</h1>
+            <h1>{page === "home" ? "Create a capsule" : page === "dashboard" ? "Performance overview" : page === "ai" ? "AI workspace" : page === "collections" ? "Your collections" : "My capsules"}</h1>
           </div>
           <div className="top-actions">
             {notifications.length > 0 && <button className="icon-button" title="Notifications" onClick={() => setNotifications([])}>🔔<b>{notifications.length}</b></button>}
@@ -330,6 +364,61 @@ export default function App() {
           </section>
         )}
 
+        {page === "ai" && (
+          <section className="ai-studio">
+            {!session ? (
+              <div className="empty-state"><h2>Sign in to use AI Studio</h2><button className="primary-button" onClick={() => setAuthOpen(true)}>Sign in</button></div>
+            ) : (
+              <>
+                <div className="ai-hero">
+                  <div>
+                    <span className="ai-kicker">INTELLIGENT WORKSPACE</span>
+                    <h2>Turn every capsule into useful knowledge.</h2>
+                    <p>Analyze your complete library, find conceptually related capsules, and get prioritized actions.</p>
+                  </div>
+                  <button className="primary-button" onClick={loadAiStudio} disabled={aiStudioLoading}>
+                    {aiStudioLoading ? "Analyzing library..." : "✦ Run AI analysis"}
+                  </button>
+                </div>
+
+                {aiStudioLoading && <div className="ai-loading"><span /><p>Reading titles, descriptions, tags and extracted document text...</p></div>}
+                {aiStudio && !aiStudioLoading && (
+                  <>
+                    <div className="ai-overview">
+                      <article><span>AI status</span><strong>{aiStudio.provider === "openai" ? "OpenAI" : "Local intelligence"}</strong></article>
+                      <article><span>Capsules</span><strong>{aiStudio.metrics.total}</strong></article>
+                      <article><span>Knowledge score</span><strong>{aiStudio.metrics.knowledgeScore}%</strong></article>
+                      <article><span>Needs attention</span><strong>{aiStudio.metrics.needsAttention}</strong></article>
+                    </div>
+                    <div className="ai-insight-grid">
+                      <article className="ai-summary-card">
+                        <div className="ai-card-heading"><span>Workspace briefing</span><b>{aiStudio.provider === "openai" ? "AI" : "LOCAL"}</b></div>
+                        <h3>{aiStudio.summary}</h3>
+                        <div className="topic-list">{aiStudio.topTopics.map((topic) => <button key={topic.name} onClick={() => { setQuery(topic.name); setPage("uploads"); }}>{topic.name}<span>{topic.count}</span></button>)}</div>
+                      </article>
+                      <article className="ai-actions-card">
+                        <h3>Recommended actions</h3>
+                        {aiStudio.actions.map((action, index) => (
+                          <button key={action.title} onClick={() => action.target === "collections" ? setPage("collections") : setPage("uploads")}>
+                            <span>{index + 1}</span><div><strong>{action.title}</strong><small>{action.detail}</small></div><b>→</b>
+                          </button>
+                        ))}
+                      </article>
+                    </div>
+                    <div className="ai-focus-grid">
+                      {aiStudio.insights.map((insight) => (
+                        <article className="ai-focus-card" key={insight.title}>
+                          <span>{insight.label}</span><h3>{insight.title}</h3><p>{insight.detail}</p>
+                        </article>
+                      ))}
+                    </div>
+                  </>
+                )}
+              </>
+            )}
+          </section>
+        )}
+
         {page === "dashboard" && (
           <section className="dashboard-grid">
             {!session ? <div className="empty-state"><h2>Sign in to view analytics</h2><button className="primary-button" onClick={() => setAuthOpen(true)}>Sign in</button></div> : dashboard ? <>
@@ -347,13 +436,15 @@ export default function App() {
         {(page === "uploads" || page === "collections") && (
           <section>
             <div className="toolbar">
-              <input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Search your capsules..." />
+              <input value={query} onChange={(event) => { setQuery(event.target.value); if (aiSearchResults) setAiSearchResults(null); }} placeholder="Search by meaning, topic or question..." />
               <select value={fileType} onChange={(event) => setFileType(event.target.value)}><option value="">All types</option><option value="pdf">PDF</option><option value="link">Link</option><option value="txt">Text</option><option value="png">Image</option></select>
               {page === "collections" && <select value={collection} onChange={(event) => setCollection(event.target.value)}><option value="">All collections</option>{collections.map((item) => <option key={item}>{item}</option>)}</select>}
               <select value={sort} onChange={(event) => setSort(event.target.value)}><option value="newest">Newest</option><option value="oldest">Oldest</option><option value="alphabetical">A–Z</option></select>
               <button className={favoritesOnly ? "filter-active" : ""} onClick={() => setFavoritesOnly((value) => !value)}>★ Favorites</button>
+              <button className="ai-search-button" onClick={runAiSearch} disabled={aiSearchLoading}>{aiSearchLoading ? "Searching..." : "✦ AI search"}</button>
             </div>
-            {files.length === 0 ? <div className="empty-state"><h2>No capsules found</h2><p>Create one or adjust your filters.</p></div> : <div className="file-grid">{files.map((file) => (
+            {aiSearchResults && <div className="ai-search-summary"><strong>AI found {aiSearchResults.results.length} relevant capsules</strong><span>{aiSearchResults.provider === "openai" ? "OpenAI ranking" : "Local semantic ranking"}</span><button onClick={() => setAiSearchResults(null)}>Clear</button></div>}
+            {(aiSearchResults ? aiSearchResults.results.map((item) => item.capsule) : files).length === 0 ? <div className="empty-state"><h2>No capsules found</h2><p>Create one or adjust your filters.</p></div> : <div className="file-grid">{(aiSearchResults ? aiSearchResults.results.map((item) => item.capsule) : files).map((file) => (
               <article className="file-card" key={file.id}>
                 <div className="file-card-top"><span className="file-badge">{file.capsuleType || file.fileType}</span><button className={file.favorite ? "favorite active" : "favorite"} onClick={() => toggleFavorite(file)}>★</button></div>
                 <h3>{file.title}</h3><p>{file.description || "No description"}</p>

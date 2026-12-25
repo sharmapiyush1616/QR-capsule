@@ -221,6 +221,36 @@ function localChatAnswer(context, question) {
   return `Local AI summary: ${answer}`;
 }
 
+function semanticTokens(value) {
+  const stopWords = new Set(["about", "capsule", "from", "have", "that", "this", "with", "your", "what", "which", "where", "when"]);
+  return new Set(String(value || "")
+    .toLowerCase()
+    .replace(/[^a-z0-9\s]/g, " ")
+    .split(/\s+/)
+    .filter((word) => word.length > 2 && !stopWords.has(word))
+    .map((word) => word.length > 5 ? word.replace(/(ies|ing|ed|s)$/i, "") : word));
+}
+
+function semanticScore(query, capsule) {
+  const queryTokens = semanticTokens(query);
+  const capsuleTokens = semanticTokens([
+    capsule.title,
+    capsule.description,
+    capsule.category,
+    capsule.collection,
+    ...(capsule.tags || []),
+    ...(capsule.aiTags || []),
+    capsule.aiSummary,
+    capsule.aiOcrText,
+    capsule.content,
+  ].join(" "));
+  let score = 0;
+  for (const token of queryTokens) {
+    if (capsuleTokens.has(token)) score += 1;
+  }
+  return queryTokens.size ? score / queryTokens.size : 0;
+}
+
 async function suggestMetadata(text, title = "") {
   const prompt = `Analyze this capsule content and return JSON with:
 - title: concise useful title
@@ -275,6 +305,118 @@ Content: ${text.slice(0, 12000)}`;
     recommendation: found.length ? "Review sensitive information before sharing." : "No obvious sensitive content detected.",
   };
 }
+
+app.get("/ai/search", authRequired, async (request, response, next) => {
+  try {
+    const query = String(request.query.q || "").trim();
+    if (!query) return response.status(422).json({ detail: "Search text is required" });
+    const capsules = await Capsule.find({ ownerId: request.userId });
+    const results = capsules
+      .map((capsule) => ({ capsule, score: semanticScore(query, capsule) }))
+      .filter((item) => item.score > 0)
+      .sort((a, b) => b.score - a.score)
+      .slice(0, 12)
+      .map((item) => ({
+        score: Math.round(item.score * 100),
+        capsule: serializeCapsule(item.capsule, request),
+      }));
+    response.json({ results, provider: "local" });
+  } catch (error) {
+    next(error);
+  }
+});
+
+app.get("/ai/workspace/analyze", authRequired, async (request, response, next) => {
+  try {
+    const capsules = await Capsule.find({ ownerId: request.userId });
+    const now = new Date();
+    const totals = {
+      total: capsules.length,
+      private: capsules.filter((capsule) => capsule.sharingStatus === "private").length,
+      favorites: capsules.filter((capsule) => capsule.favorite).length,
+      dormant: capsules.filter((capsule) => capsule.viewCount === 0 && capsule.downloadCount === 0).length,
+      expiring: capsules.filter((capsule) => capsule.expiresAt && capsule.expiresAt > now).length,
+      missingDescriptions: capsules.filter((capsule) => !String(capsule.description || "").trim()).length,
+      untagged: capsules.filter((capsule) => !(capsule.tags?.length || capsule.aiTags?.length)).length,
+    };
+    const counts = new Map();
+    for (const capsule of capsules) {
+      for (const topic of [...(capsule.tags || []), ...(capsule.aiTags || []), capsule.collection, capsule.category]) {
+        const name = String(topic || "").trim();
+        if (name && name.toLowerCase().length && name.toLowerCase() !== "unsorted" && name.toLowerCase() !== "general") {
+          counts.set(name, (counts.get(name) || 0) + 1);
+        }
+      }
+    }
+    const topTopics = [...counts.entries()]
+      .map(([name, count]) => ({ name, count }))
+      .sort((a, b) => b.count - a.count)
+      .slice(0, 8);
+    const described = totals.total - totals.missingDescriptions;
+    const knowledgeScore = totals.total
+      ? Math.round(((described + (totals.total - totals.untagged) + totals.favorites) / (totals.total * 3)) * 100)
+      : 0;
+    const needsAttention = totals.missingDescriptions + totals.untagged + totals.dormant;
+
+    const actions = [];
+    if (totals.untagged) actions.push({ title: "Organize untagged content", detail: `${totals.untagged} capsules have no usable tags`, target: "uploads" });
+    if (totals.missingDescriptions) actions.push({ title: "Improve capsule descriptions", detail: `${totals.missingDescriptions} capsules are missing descriptions`, target: "uploads" });
+    if (totals.dormant) actions.push({ title: "Review dormant capsules", detail: `${totals.dormant} capsules have no views or downloads`, target: "uploads" });
+    if (totals.private) actions.push({ title: "Review private access", detail: `${totals.private} capsules require password protection`, target: "collections" });
+    if (!actions.length) actions.push({ title: "Library is well organized", detail: "No major metadata or engagement gaps detected", target: "collections" });
+
+    const corpus = capsules.map((capsule) => [
+      capsule.title,
+      capsule.description,
+      capsule.category,
+      capsule.collection,
+      capsule.aiSummary,
+      capsule.aiOcrText,
+    ].filter(Boolean).join(" ")).join("\n").slice(0, 10000);
+    let summary = totals.total
+      ? `Your workspace contains ${totals.total} capsules across ${topTopics.length ? topTopics.length : "no indexed"} dominant topics. ${totals.dormant} are currently dormant and ${totals.private} are private.`
+      : "Your AI workspace is ready. Create your first capsule to generate an intelligent library briefing.";
+    try {
+      if (process.env.OPENAI_API_KEY && corpus) {
+        const aiSummary = await openAiChat([
+          { role: "system", content: "You are an executive knowledge assistant. Analyze a user's capsule library and return one concise, actionable two-sentence briefing. Do not invent facts." },
+          { role: "user", content: `Metrics: ${JSON.stringify(totals)}\nTopics: ${JSON.stringify(topTopics)}\nContent:\n${corpus}` },
+        ], { maxTokens: 180 });
+        if (aiSummary) summary = aiSummary;
+      }
+    } catch (error) {
+      console.warn("Workspace AI summary fallback:", error.message);
+    }
+
+    const insights = [
+      {
+        label: "Knowledge",
+        title: `${knowledgeScore}% library readiness`,
+        detail: knowledgeScore >= 75 ? "Your library has strong descriptions and discovery metadata." : "Adding descriptions and tags will improve AI discovery.",
+      },
+      {
+        label: "Privacy",
+        title: `${totals.private} protected capsules`,
+        detail: totals.private ? "Review private content periodically and remove expired access." : "No private capsules detected.",
+      },
+      {
+        label: "Engagement",
+        title: `${totals.dormant} dormant capsules`,
+        detail: totals.dormant ? "Share or remove low-engagement capsules to keep the library focused." : "Every capsule has received activity.",
+      },
+    ];
+    response.json({
+      summary,
+      provider: process.env.OPENAI_API_KEY ? "openai" : "local",
+      metrics: { ...totals, knowledgeScore, needsAttention },
+      topTopics,
+      actions,
+      insights,
+    });
+  } catch (error) {
+    next(error);
+  }
+});
 
 app.post("/ai/suggest", async (request, response, next) => {
   try {
