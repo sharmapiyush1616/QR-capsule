@@ -28,6 +28,7 @@ export default function App() {
   const [aiChatMessage, setAiChatMessage] = useState("");
   const [aiChatAnswer, setAiChatAnswer] = useState("");
   const [aiLanguage, setAiLanguage] = useState("Hindi");
+  const [aiPageRange, setAiPageRange] = useState("");
   const [aiStudio, setAiStudio] = useState(null);
   const [aiStudioLoading, setAiStudioLoading] = useState(false);
   const [aiSearchResults, setAiSearchResults] = useState(null);
@@ -194,17 +195,18 @@ export default function App() {
         const data = await api(`/capsules/${encodeURIComponent(file.filename)}/ai/action`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ action, language: aiLanguage }),
+          body: JSON.stringify({ action, language: aiLanguage, pageRange: aiPageRange }),
         });
-        setAiChatAnswer(action === "translate" ? `Translation (${data.language})\n\n${data.output}` : data.output);
+        const scope = data.pageRange ? ` · Pages ${data.pageRange}` : "";
+        setAiChatAnswer(action === "translate" ? `Translation (${data.language}${scope})\n\n${data.output}` : `${data.output}${scope ? `\n\nScope: Pages ${data.pageRange}` : ""}`);
       } else if (["keypoints", "highlight", "simplify"].includes(action)) {
         const data = await api(`/capsules/${encodeURIComponent(file.filename)}/ai/action`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ action, language: aiLanguage }),
+          body: JSON.stringify({ action, language: aiLanguage, pageRange: aiPageRange }),
         });
         const titles = { keypoints: "Key points", highlight: "Important highlights", simplify: "Simplified explanation" };
-        setAiChatAnswer(`${titles[action]}\n\n${data.output}`);
+        setAiChatAnswer(`${titles[action]}${data.pageRange ? ` · Pages ${data.pageRange}` : ""}\n\n${data.output}`);
       } else if (action === "ocr") {
         setAiChatAnswer((await api(`/capsules/${encodeURIComponent(file.filename)}/ai/ocr`, { method: "POST" })).text);
       } else if (action === "recommend") {
@@ -226,7 +228,7 @@ export default function App() {
       const data = await api(`/capsules/${encodeURIComponent(aiFile.filename)}/ai/chat`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ message: aiChatMessage }),
+        body: JSON.stringify({ message: aiChatMessage, pageRange: aiPageRange }),
       });
       setAiChatAnswer(data.answer);
       setAiChatMessage("");
@@ -342,7 +344,7 @@ export default function App() {
                 <button className={createType === "link" ? "active" : ""} onClick={() => setCreateType("link")}>↗ Link</button>
               </div>
               <form className="capsule-form" onSubmit={createCapsule}>
-                {createType === "file" && <label className="upload-drop"><span>Upload a file</span><small>PDF, image, video, document, or archive</small><input type="file" name="file" required /></label>}
+                {createType === "file" && <label className="upload-drop"><span>Upload files</span><small>PDF, images, videos, documents, or archives — select up to 20</small><input type="file" name="files" multiple required /></label>}
                 {createType === "text" && <label>Text content<textarea name="text" required rows="7" placeholder="Write something to share..." /></label>}
                 {createType === "link" && <label>Destination URL<input type="url" name="url" required placeholder="https://example.com" /></label>}
                 <label>Title<input type="text" name="title" required placeholder={createType === "text" ? "Study notes" : createType === "link" ? "My portfolio" : "Python Notes"} /></label>
@@ -477,7 +479,7 @@ export default function App() {
       {authOpen && <dialog open><form onSubmit={authenticate} className="modal-form"><h2>{authMode === "login" ? "Welcome back" : "Create account"}</h2>{authMode === "register" && <input name="name" placeholder="Name" required />}<input name="email" type="email" placeholder="Email" required /><input name="password" type="password" placeholder="Password" minLength="8" required /><button type="submit" className="primary-button">{authMode === "login" ? "Sign in" : "Create account"}</button><button type="button" onClick={() => setAuthMode(authMode === "login" ? "register" : "login")}>{authMode === "login" ? "Create an account" : "Already registered?"}</button><button type="button" onClick={() => setAuthOpen(false)}>Close</button></form></dialog>}
 
       {editFile && <dialog open><form onSubmit={saveEdit} className="modal-form"><h2>Edit capsule</h2><input name="title" defaultValue={editFile.title} required /><textarea name="description" defaultValue={editFile.description} /><input name="category" defaultValue={editFile.category} /><input name="collection" defaultValue={editFile.collection} /><input name="tags" defaultValue={(editFile.tags || []).join(", ")} /><select name="sharingStatus" defaultValue={editFile.sharingStatus}><option value="public">Public</option><option value="private">Private</option></select><input name="expiresAt" type="datetime-local" defaultValue={editFile.expiresAt ? new Date(editFile.expiresAt).toISOString().slice(0,16) : ""} /><input name="password" type="password" placeholder="New password (leave empty to remove)" /><div className="qr-options"><label>QR color<input type="color" name="foreground" defaultValue={editFile.qrSettings?.foreground || "#17113b"} /></label><label>Background<input type="color" name="background" defaultValue={editFile.qrSettings?.background || "#ffffff"} /></label><select name="qrSize" defaultValue={editFile.qrSettings?.size || 260}><option value="180">Small</option><option value="260">Medium</option><option value="360">Large</option><option value="520">Extra large</option></select></div><button type="submit" className="primary-button">Save changes</button><button type="button" onClick={() => setEditFile(null)}>Cancel</button></form></dialog>}
-      {aiFile && <dialog open><form onSubmit={chatWithCapsule} className="modal-form ai-modal"><h2>AI · {aiFile.title}</h2><div className="ai-actions"><button type="button" onClick={() => analyzeCapsule(aiFile, "analyze")}>Summarize & tag</button><button type="button" onClick={() => analyzeCapsule(aiFile, "ocr")}>Extract text</button><button type="button" onClick={() => analyzeCapsule(aiFile, "recommend")}>Recommendations</button><button type="button" onClick={() => analyzeCapsule(aiFile, "keypoints")}>Key points</button><button type="button" onClick={() => analyzeCapsule(aiFile, "highlight")}>Highlight important</button><button type="button" onClick={() => analyzeCapsule(aiFile, "simplify")}>Explain simply</button><button type="button" onClick={() => analyzeCapsule(aiFile, "summarize")}>Generate summary</button><button type="button" onClick={() => analyzeCapsule(aiFile, "translate")}>Translate capsule</button></div><label>Translation language<select value={aiLanguage} onChange={(event) => setAiLanguage(event.target.value)}><option>Hindi</option><option>English</option><option>Spanish</option><option>French</option><option>German</option></select></label>{aiChatAnswer && <pre className="ai-answer">{aiChatAnswer}</pre>}<input value={aiChatMessage} onChange={(event) => setAiChatMessage(event.target.value)} placeholder="Ask about this capsule..." /><button type="submit" className="primary-button">Ask AI</button><button type="button" onClick={() => setAiFile(null)}>Close</button></form></dialog>}
+      {aiFile && <dialog open><form onSubmit={chatWithCapsule} className="modal-form ai-modal"><h2>AI · {aiFile.title}</h2><div className="ai-actions"><button type="button" onClick={() => analyzeCapsule(aiFile, "analyze")}>Summarize & tag</button><button type="button" onClick={() => analyzeCapsule(aiFile, "ocr")}>Extract text</button><button type="button" onClick={() => analyzeCapsule(aiFile, "recommend")}>Recommendations</button><button type="button" onClick={() => analyzeCapsule(aiFile, "keypoints")}>Key points</button><button type="button" onClick={() => analyzeCapsule(aiFile, "highlight")}>Highlight important</button><button type="button" onClick={() => analyzeCapsule(aiFile, "simplify")}>Explain simply</button><button type="button" onClick={() => analyzeCapsule(aiFile, "summarize")}>Generate summary</button><button type="button" onClick={() => analyzeCapsule(aiFile, "translate")}>Translate capsule</button></div><label>PDF pages (optional)<input value={aiPageRange} onChange={(event) => setAiPageRange(event.target.value)} placeholder="Example: 3 or 3-8" /></label><label>Translation language<select value={aiLanguage} onChange={(event) => setAiLanguage(event.target.value)}><option>Hindi</option><option>English</option><option>Spanish</option><option>French</option><option>German</option></select></label>{aiChatAnswer && <pre className="ai-answer">{aiChatAnswer}</pre>}<input value={aiChatMessage} onChange={(event) => setAiChatMessage(event.target.value)} placeholder="Ask about this capsule..." /><button type="submit" className="primary-button">Ask AI</button><button type="button" onClick={() => setAiFile(null)}>Close</button></form></dialog>}
     </div>
   );
 }
