@@ -33,6 +33,7 @@ export default function App() {
   const [aiStudioLoading, setAiStudioLoading] = useState(false);
   const [aiSearchResults, setAiSearchResults] = useState(null);
   const [aiSearchLoading, setAiSearchLoading] = useState(false);
+  const [selectedFiles, setSelectedFiles] = useState([]);
 
   const headers = () => session ? { "X-Session-Token": session } : {};
 
@@ -131,8 +132,9 @@ export default function App() {
           body: JSON.stringify(Object.fromEntries(form)),
         });
       }
-      setResult(data);
+      setResult(data.capsules?.[0] ? data.capsules[0] : data);
       formElement.reset();
+      setSelectedFiles([]);
       setSharingStatus("public");
       setNotifications((items) => [{ id: Date.now(), text: "Capsule created successfully", kind: "success" }, ...items]);
     } catch (error) {
@@ -345,7 +347,7 @@ export default function App() {
                 <button className={createType === "link" ? "active" : ""} onClick={() => setCreateType("link")}>↗ Link</button>
               </div>
               <form className="capsule-form" onSubmit={createCapsule}>
-                {createType === "file" && <label className="upload-drop"><span>Upload files</span><small>PDF, images, videos, documents, or archives — select up to 20</small><input type="file" name="files" multiple required /></label>}
+                {createType === "file" && <label className="upload-drop"><span>Upload files</span><small>PDF, images, videos, documents, or archives — select up to 20</small><input type="file" name="files" multiple required onChange={(event) => setSelectedFiles(Array.from(event.target.files || []))} />{selectedFiles.length > 0 && <small>{selectedFiles.length} file{selectedFiles.length === 1 ? "" : "s"} selected: {selectedFiles.map((file) => file.name).join(", ")}</small>}</label>}
                 {createType === "text" && <label>Text content<textarea name="text" required rows="7" placeholder="Write something to share..." /></label>}
                 {createType === "link" && <label>Destination URL<input type="url" name="url" required placeholder="https://example.com" /></label>}
                 <label>Title<input type="text" name="title" required placeholder={createType === "text" ? "Study notes" : createType === "link" ? "My portfolio" : "Python Notes"} /></label>
