@@ -1261,6 +1261,29 @@ async function migrateLegacyFiles() {
         console.warn(`Could not create QR for legacy file ${fileName}: ${error.message}`);
       }
     }
+
+    async function refreshPublicCapsuleQrs() {
+      if (mongoose.connection.readyState !== 1) return;
+      const configured = String(PUBLIC_BASE_URL || process.env.RENDER_EXTERNAL_URL || "").replace(/\/$/, "");
+      const isPrivateLanUrl = /^https?:\/\/(?:localhost|127(?:\.\d{1,3}){3}|192\.168(?:\.\d{1,3}){2}|10(?:\.\d{1,3}){3}|172\.(?:1[6-9]|2\d|3[01])(?:\.\d{1,3}){2}|169\.254(?:\.\d{1,3}){2})(?::\d+)?(?:\/|$)/i.test(configured);
+      if (!configured || isPrivateLanUrl) return;
+
+      const capsules = await Capsule.find({
+        storedFilename: { $exists: true, $ne: "" },
+      }).select("storedFilename qrFilename qrSettings");
+      for (const capsule of capsules) {
+        const qrFilename = capsule.qrFilename || path.basename(capsule.storedFilename, path.extname(capsule.storedFilename)) + "_qr.png";
+        const qrPath = path.join(uploadDir, qrFilename);
+        const viewUrl = `${configured}/view/${encodeURIComponent(capsule.storedFilename)}`;
+        await QRCode.toFile(qrPath, viewUrl, {
+          width: capsule.qrSettings?.size || 260,
+          color: {
+            dark: capsule.qrSettings?.foreground || "#17113b",
+            light: capsule.qrSettings?.background || "#ffffff",
+          },
+        });
+      }
+    }
     if (existing) {
       if (!existing.qrFilename || existing.qrFilename !== qrFilename) {
         existing.qrFilename = qrFilename;
@@ -1322,7 +1345,12 @@ async function start() {
   await mongoose.connect(mongoUri).catch((error) => {
     console.error("MongoDB connection failed:", error.message);
   });
-  if (mongoose.connection.readyState === 1) await migrateLegacyFiles();
+  if (mongoose.connection.readyState === 1) {
+    await migrateLegacyFiles();
+    await refreshPublicCapsuleQrs().catch((error) => {
+      console.error("Could not refresh public QR codes:", error.message);
+    });
+  }
   app.listen(PORT, "0.0.0.0", () => {
     console.log(`QR CAPSULE MERN API running on http://0.0.0.0:${PORT}`);
   });
