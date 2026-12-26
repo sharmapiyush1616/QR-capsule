@@ -10,9 +10,12 @@ import path from "path";
 import fs from "fs";
 import crypto from "crypto";
 import { fileURLToPath } from "url";
+import { createRequire } from "module";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const require = createRequire(import.meta.url);
 const app = express();
+app.set("trust proxy", 1);
 const PORT = Number(process.env.PORT || 8000);
 const PUBLIC_BASE_URL = (process.env.PUBLIC_BASE_URL || "").replace(/\/$/, "");
 const JWT_SECRET = process.env.JWT_SECRET
@@ -105,7 +108,14 @@ const upload = multer({
 });
 
 function baseUrl(request) {
-  return PUBLIC_BASE_URL || `${request.protocol}://${request.get("host")}`;
+  const forwardedProto = String(request.headers["x-forwarded-proto"] || "").split(",")[0].trim();
+  const forwardedHost = String(request.headers["x-forwarded-host"] || "").split(",")[0].trim();
+  const configured = String(PUBLIC_BASE_URL || process.env.RENDER_EXTERNAL_URL || "").trim();
+  const isPrivateLanUrl = /^https?:\/\/(?:localhost|127(?:\.\d{1,3}){3}|192\.168(?:\.\d{1,3}){2}|10(?:\.\d{1,3}){3}|172\.(?:1[6-9]|2\d|3[01])(?:\.\d{1,3}){2}|169\.254(?:\.\d{1,3}){2})(?::\d+)?(?:\/|$)/i.test(configured);
+  if (configured && !isPrivateLanUrl) return configured;
+  const protocol = forwardedProto || request.protocol;
+  const host = forwardedHost || request.get("host");
+  return `${protocol}://${host}`;
 }
 
 function authOptional(request) {
@@ -230,19 +240,45 @@ function localSummarize(text) {
   return sentences.slice(0, 3).join(". ") + (sentences.length > 1 ? "." : "");
 }
 
+function localKeyPoints(text, highlighted = false) {
+  const clean = String(text || "").replace(/\r/g, "").trim();
+  if (!clean) return "No readable content is available.";
+  const blocks = clean.split(/\n+/).map((item) => item.trim()).filter((item) => item.length > 12);
+  const sentences = clean.split(/[.!?]+/)
+    .map((item) => item.replace(/^[\s\-*#0-9.)]+/, "").trim())
+    .filter((item) => item.length > 12);
+  const stop = new Set(["about", "after", "again", "because", "been", "being", "from", "have", "that", "their", "there", "these", "this", "with", "would"]);
+  const frequencies = new Map();
+  for (const sentence of sentences) {
+    for (const word of sentence.toLowerCase().replace(/[^a-z0-9\s]/g, " ").split(/\s+/)) {
+      if (word.length > 4 && !stop.has(word)) frequencies.set(word, (frequencies.get(word) || 0) + 1);
+    }
+  }
+  const ranked = sentences.map((sentence, index) => {
+    const words = sentence.toLowerCase().replace(/[^a-z0-9\s]/g, " ").split(/\s+/);
+    const score = words.reduce((sum, word) => sum + (frequencies.get(word) || 0), 0) + (index < 2 ? 2 : 0);
+    return { sentence, score };
+  }).sort((a, b) => b.score - a.score);
+  const picks = ranked.slice(0, 6).map((item) => item.sentence).filter(Boolean);
+  if (!picks.length) return clean.slice(0, 800);
+  return picks.map((item, index) => highlighted ? `**${index + 1}. ${item}**` : `- ${item}`).join("\n");
+}
+
 async function extractCapsuleText(capsule) {
   if (capsule.capsuleType === "text") return capsule.content || "";
   if (capsule.capsuleType === "link") return `${capsule.title || ""}\n${capsule.description || ""}\n${capsule.url || ""}`;
   if (capsule.aiOcrText) return capsule.aiOcrText;
   const filePath = path.join(uploadDir, capsule.storedFilename);
   if (!fs.existsSync(filePath)) return "";
-  if (capsule.mimeType === "application/pdf") {
-    const pdfParseModule = await import("pdf-parse");
-    const pdfParse = pdfParseModule.default || pdfParseModule;
+  const extension = path.extname(capsule.originalFilename || capsule.storedFilename).toLowerCase();
+  if (capsule.mimeType === "application/pdf" || extension === ".pdf") {
+    const pdfParse = require("pdf-parse/lib/pdf-parse.js");
     const parsed = await pdfParse(fs.readFileSync(filePath));
     return String(parsed.text || "").trim();
   }
-  if (capsule.mimeType?.startsWith("text/")) return fs.readFileSync(filePath, "utf8");
+  if (capsule.mimeType?.startsWith("text/") || [".txt", ".csv"].includes(extension)) {
+    return fs.readFileSync(filePath, "utf8");
+  }
   if (capsule.mimeType?.startsWith("image/") && process.env.OPENAI_API_KEY) {
     const base64 = fs.readFileSync(filePath).toString("base64");
     return openAiVisionText(capsule.mimeType, base64);
@@ -275,6 +311,24 @@ async function aiSummarizeOrTranslate(text, action, language = "English") {
       return { output: translated, provider: "local-basic" };
     }
     return { output: text, provider: "local-basic" };
+  }
+  if (["keypoints", "highlight", "simplify"].includes(action)) {
+    const prompts = {
+      keypoints: "Extract 5-8 of the most important points. Use clear bullet points and include one-sentence takeaway.",
+      highlight: "Highlight the most important ideas and important facts. Return only a numbered list; bold every key phrase.",
+      simplify: "Rewrite the content in simple, clear language for a general reader. Keep the meaning and important facts; use short paragraphs.",
+    };
+    try {
+      const answer = await openAiChat([
+        { role: "system", content: prompts[action] },
+        { role: "user", content: text.slice(0, 12000) },
+      ], { maxTokens: action === "simplify" ? 1200 : 800 });
+      if (answer) return { output: answer, provider: "openai" };
+    } catch (error) {
+      console.warn(`AI ${action} fallback:`, error.message);
+    }
+    if (action === "simplify") return { output: localSummarize(text), provider: "local" };
+    return { output: localKeyPoints(text, action === "highlight"), provider: "local" };
   }
   try {
     const answer = await openAiChat([
@@ -652,9 +706,7 @@ app.post("/capsules/:filename/ai/analyze", authRequired, async (request, respons
   try {
     const capsule = await Capsule.findOne({ storedFilename: request.params.filename, ownerId: request.userId });
     if (!capsule) return response.status(404).json({ detail: "Capsule not found" });
-    let text = capsule.capsuleType === "text" ? capsule.content : "";
-    if (!text && capsule.capsuleType === "link") text = `${capsule.title}\n${capsule.url}\n${capsule.description}`;
-    if (!text) text = `${capsule.title}\n${capsule.description}\n${capsule.originalFilename}\n${capsule.aiOcrText}`;
+    const text = await extractCapsuleText(capsule);
     const metadata = await suggestMetadata(text, capsule.title);
     const moderation = await moderateText(text);
     capsule.aiSummary = metadata.summary;
@@ -674,13 +726,13 @@ app.post("/capsules/:filename/ai/chat", authRequired, async (request, response, 
     if (!capsule) return response.status(404).json({ detail: "Capsule not found" });
     const question = String(request.body.message || "").trim();
     if (!question) return response.status(422).json({ detail: "Message is required" });
+    const extractedText = await extractCapsuleText(capsule);
     const context = [
       capsule.title,
       capsule.description,
       capsule.url,
-      capsule.content,
+      extractedText,
       capsule.aiSummary,
-      capsule.aiOcrText,
     ].filter(Boolean).join("\n").slice(0, 12000);
     let answer = "";
     try {
@@ -709,7 +761,8 @@ app.post("/capsules/:filename/ai/action", authRequired, async (request, response
   try {
     const capsule = await Capsule.findOne({ storedFilename: request.params.filename, ownerId: request.userId });
     if (!capsule) return response.status(404).json({ detail: "Capsule not found" });
-    const action = request.body.action === "translate" ? "translate" : "summarize";
+    const supportedActions = new Set(["translate", "summarize", "keypoints", "highlight", "simplify"]);
+    const action = supportedActions.has(request.body.action) ? request.body.action : "summarize";
     const language = String(request.body.language || "English").slice(0, 40);
     const text = await extractCapsuleText(capsule);
     const result = await aiSummarizeOrTranslate(text, action, language);
@@ -729,7 +782,8 @@ app.post("/capsules/:filename/ai/public-action", async (request, response, next)
     if (!capsule) return response.status(404).json({ detail: "Capsule not found" });
     if (!(await passProtectedCapsule(capsule, request))) return response.status(401).json({ detail: "Capsule password required" });
     if (capsule.expiresAt && new Date(capsule.expiresAt) < new Date()) return response.status(410).json({ detail: "This capsule has expired" });
-    const action = request.body.action === "translate" ? "translate" : "summarize";
+    const supportedActions = new Set(["translate", "summarize", "keypoints", "highlight", "simplify"]);
+    const action = supportedActions.has(request.body.action) ? request.body.action : "summarize";
     const language = String(request.body.language || "English").slice(0, 40);
     const text = await extractCapsuleText(capsule);
     const result = await aiSummarizeOrTranslate(text, action, language);
@@ -747,9 +801,8 @@ app.post("/capsules/:filename/ai/ocr", authRequired, async (request, response, n
     if (!fs.existsSync(filePath)) return response.status(404).json({ detail: "File not found" });
 
     let text = "";
-    if (capsule.mimeType === "application/pdf") {
-      const pdfParseModule = await import("pdf-parse");
-      const pdfParse = pdfParseModule.default || pdfParseModule;
+    if (capsule.mimeType === "application/pdf" || path.extname(capsule.originalFilename || "").toLowerCase() === ".pdf") {
+      const pdfParse = require("pdf-parse/lib/pdf-parse.js");
       const parsed = await pdfParse(fs.readFileSync(filePath));
       text = String(parsed.text || "").trim();
     } else if (capsule.mimeType.startsWith("text/")) {
@@ -1027,11 +1080,11 @@ app.get("/view/:filename", async (request, response, next) => {
 
     const title = escapeHtml(capsule?.title || filename);
     const description = escapeHtml(capsule?.description || "");
-    const aiPanel = `<section class="ai-panel"><div class="ai-heading"><div><span>AI CAPSULE ASSISTANT</span><h3>Understand this capsule</h3></div><b id="aiProvider">Ready</b></div><div class="ai-tools"><button id="summarizeButton" type="button">✦ Summarize</button><select id="language" aria-label="Translation language"><option value="Hindi">Hindi</option><option value="English">English</option><option value="Spanish">Spanish</option><option value="French">French</option><option value="German">German</option></select><button id="translateButton" type="button">Translate</button></div><pre id="aiOutput" hidden></pre></section>`;
+    const aiPanel = `<section class="ai-panel"><div class="ai-heading"><div><span>AI CAPSULE ASSISTANT</span><h3>Understand this capsule</h3></div><b id="aiProvider">Ready</b></div><div class="ai-tools"><button data-action="summarize" type="button">✦ Summarize</button><button data-action="keypoints" type="button">Key points</button><button data-action="highlight" type="button">Highlight</button><button data-action="simplify" type="button">Explain simply</button><select id="language" aria-label="Translation language"><option value="Hindi">Hindi</option><option value="English">English</option><option value="Spanish">Spanish</option><option value="French">French</option><option value="German">German</option></select><button data-action="translate" type="button">Translate</button></div><pre id="aiOutput" hidden></pre></section>`;
     response.type("html").send(`<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>QR CAPSULE</title><style>body{margin:0;font-family:Arial,sans-serif;background:#090d21;color:white;text-align:center;padding:30px 16px}main{max-width:900px;margin:auto}.card{background:#171b38;border-radius:18px;padding:24px}h1{color:#9d8cff}img,video,iframe{width:100%;max-height:520px;border:0;border-radius:12px;background:white}.download{display:inline-block;margin-top:20px;background:linear-gradient(90deg,#536dfe,#a855f7);color:white;text-decoration:none;padding:13px 22px;border-radius:10px;font-weight:bold}.unsupported{padding:50px 20px;background:#242950;border-radius:12px}.ai-panel{margin-top:18px;text-align:left;border:1px solid rgba(157,140,255,.22);border-radius:16px;background:#11162f;padding:16px}.ai-heading{display:flex;justify-content:space-between;align-items:center}.ai-heading span{color:#b6adff;font-size:10px;font-weight:bold;letter-spacing:1.5px}.ai-heading h3{margin:5px 0 0}.ai-heading b{color:#67ddb0;font-size:11px}.ai-tools{display:grid;grid-template-columns:1fr 1fr 1fr;gap:8px;margin-top:14px}.ai-tools button,.ai-tools select{min-height:42px;border:1px solid rgba(255,255,255,.1);border-radius:9px;background:#1b2142;color:white;padding:9px}.ai-tools button{cursor:pointer}.ai-tools button:first-child{background:linear-gradient(135deg,#7465ff,#9d75ff);border:0;font-weight:bold}#aiOutput{max-height:320px;overflow:auto;white-space:pre-wrap;text-align:left;margin:14px 0 0;border-radius:10px;background:#22284d;padding:14px;font:14px/1.55 Arial,sans-serif}@media(max-width:600px){.ai-tools{grid-template-columns:1fr}.card{padding:16px}}</style></head><body><main><div class="card"><h1>QR CAPSULE</h1><h2>${title}</h2><p>${description}</p>${preview}<br><a class="download" href="/download/${encodeURIComponent(filename)}" download>Download File</a>${aiPanel}</div></main><script>
 const output=document.getElementById('aiOutput'),provider=document.getElementById('aiProvider');
-async function runAI(action){const button=action==='summarize'?document.getElementById('summarizeButton'):document.getElementById('translateButton');button.disabled=true;output.hidden=false;output.textContent='AI is reading this capsule...';provider.textContent='Working';try{const result=await fetch('/capsules/${encodeURIComponent(filename)}/ai/public-action',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action,language:document.getElementById('language').value})});const data=await result.json();if(!result.ok)throw new Error(data.detail||'AI request failed');output.textContent=data.output;provider.textContent=data.provider==='openai'?'OpenAI':data.provider==='local-basic'?'Basic translation':'Local AI';}catch(error){output.textContent=error.message;provider.textContent='Unavailable';}finally{button.disabled=false;}}
-document.getElementById('summarizeButton').addEventListener('click',()=>runAI('summarize'));document.getElementById('translateButton').addEventListener('click',()=>runAI('translate'));
+async function runAI(action,button){button.disabled=true;output.hidden=false;output.textContent='AI is reading this capsule...';provider.textContent='Working';try{const result=await fetch('/capsules/${encodeURIComponent(filename)}/ai/public-action',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action,language:document.getElementById('language').value})});const data=await result.json();if(!result.ok)throw new Error(data.detail||'AI request failed');output.textContent=data.output;provider.textContent=data.provider==='openai'?'OpenAI':data.provider==='local-basic'?'Basic translation':'Local AI';}catch(error){output.textContent=error.message;provider.textContent='Unavailable';}finally{button.disabled=false;}}
+document.querySelectorAll('[data-action]').forEach((button)=>button.addEventListener('click',()=>runAI(button.dataset.action,button)));
 </script></body></html>`);
   } catch (error) {
     next(error);
@@ -1202,15 +1255,17 @@ async function migrateLegacyFiles() {
     const qrPath = path.join(uploadDir, qrFilename);
     if (!fs.existsSync(qrPath)) {
       const viewUrl = `${PUBLIC_BASE_URL || "http://localhost:8000"}/view/${encodeURIComponent(fileName)}`;
-      await QRCode.toFile(qrPath, viewUrl);
+      try {
+        await QRCode.toFile(qrPath, viewUrl);
+      } catch (error) {
+        console.warn(`Could not create QR for legacy file ${fileName}: ${error.message}`);
+      }
     }
     if (existing) {
       if (!existing.qrFilename || existing.qrFilename !== qrFilename) {
         existing.qrFilename = qrFilename;
         await existing.save();
       }
-      const viewUrl = `${PUBLIC_BASE_URL || "http://localhost:8000"}/view/${encodeURIComponent(fileName)}`;
-      await QRCode.toFile(qrPath, viewUrl);
       continue;
     }
     await Capsule.create({
