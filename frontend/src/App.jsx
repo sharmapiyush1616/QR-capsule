@@ -109,8 +109,9 @@ export default function App() {
 
   async function createCapsule(event) {
     event.preventDefault();
+    const formElement = event.currentTarget;
     setLoading(true);
-    const form = new FormData(event.currentTarget);
+    const form = new FormData(formElement);
     const submitter = event.nativeEvent.submitter;
     if (submitter) submitter.disabled = true;
     try {
@@ -131,7 +132,7 @@ export default function App() {
         });
       }
       setResult(data);
-      event.currentTarget.reset();
+      formElement.reset();
       setSharingStatus("public");
       setNotifications((items) => [{ id: Date.now(), text: "Capsule created successfully", kind: "success" }, ...items]);
     } catch (error) {
