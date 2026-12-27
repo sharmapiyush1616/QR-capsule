@@ -1,4 +1,4 @@
-const CACHE_NAME = "qr-capsule-v5";
+const CACHE_NAME = "qr-capsule-v6";
 const SHELL = ["/", "/manifest.webmanifest", "/icon.svg"];
 
 self.addEventListener("install", (event) => {
@@ -14,7 +14,17 @@ self.addEventListener("activate", (event) => {
 });
 
 self.addEventListener("fetch", (event) => {
-  if (event.request.method !== "GET" || event.request.url.includes(":8000")) return;
+  if (event.request.method !== "GET") return;
+  const requestUrl = new URL(event.request.url);
+  if (
+    requestUrl.pathname.startsWith("/api/")
+    || requestUrl.pathname.startsWith("/upload")
+    || requestUrl.pathname.startsWith("/auth/")
+    || requestUrl.pathname.startsWith("/capsules/")
+    || requestUrl.pathname.startsWith("/view/")
+    || requestUrl.pathname.startsWith("/download/")
+    || requestUrl.pathname.startsWith("/files/")
+  ) return;
   if (event.request.mode === "navigate") {
     event.respondWith(fetch(event.request).then((response) => {
       const copy = response.clone();
