@@ -16,6 +16,7 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const require = createRequire(import.meta.url);
 const app = express();
 app.set("trust proxy", 1);
+app.disable("x-powered-by");
 const PORT = Number(process.env.PORT || 8000);
 const PUBLIC_BASE_URL = (process.env.PUBLIC_BASE_URL || "").replace(/\/$/, "");
 const JWT_SECRET = process.env.JWT_SECRET
@@ -33,12 +34,43 @@ app.use(cors({
 app.use(express.json({ limit: "2mb" }));
 app.use(express.urlencoded({ extended: false, limit: "64kb" }));
 
+app.use((_request, response, next) => {
+  response.setHeader("X-Content-Type-Options", "nosniff");
+  response.setHeader("X-Frame-Options", "DENY");
+  response.setHeader("Referrer-Policy", "strict-origin-when-cross-origin");
+  response.setHeader("Permissions-Policy", "camera=(), microphone=(), geolocation=()");
+  if (process.env.NODE_ENV === "production") {
+    response.setHeader("Strict-Transport-Security", "max-age=31536000; includeSubDomains");
+  }
+  next();
+});
+
+const rateLimitWindows = new Map();
+function rateLimit({ windowMs = 15 * 60 * 1000, limit = 20, keyPrefix = "global" } = {}) {
+  return (request, response, next) => {
+    const key = `${keyPrefix}:${request.ip}`;
+    const now = Date.now();
+    const entry = rateLimitWindows.get(key);
+    if (!entry || entry.resetAt <= now) {
+      rateLimitWindows.set(key, { count: 1, resetAt: now + windowMs });
+      return next();
+    }
+    entry.count += 1;
+    if (entry.count > limit) {
+      response.setHeader("Retry-After", Math.ceil((entry.resetAt - now) / 1000));
+      return response.status(429).json({ detail: "Too many requests. Please try again later." });
+    }
+    next();
+  };
+}
+
 mongoose.set("strictQuery", true);
 const mongoUri = process.env.MONGO_URI || "mongodb://127.0.0.1:27017/qr-capsule";
 const userSchema = new mongoose.Schema({
   name: { type: String, required: true, trim: true },
   email: { type: String, required: true, unique: true, lowercase: true, trim: true },
   passwordHash: { type: String, required: true },
+  recoveryCodeHash: { type: String, default: null },
 }, { timestamps: true, suppressReservedKeysWarning: true });
 
 const capsuleSchema = new mongoose.Schema({
@@ -168,7 +200,7 @@ app.get("/api/health", (_request, response) => {
   response.json({ message: "QR CAPSULE API is running", status: "ok" });
 });
 
-app.post("/auth/register", async (request, response, next) => {
+app.post("/auth/register", rateLimit({ windowMs: 15 * 60 * 1000, limit: 10, keyPrefix: "register" }), async (request, response, next) => {
   try {
     const name = String(request.body.name || "").trim();
     const email = String(request.body.email || "").trim().toLowerCase();
@@ -179,11 +211,14 @@ app.post("/auth/register", async (request, response, next) => {
     const existing = await User.findOne({ email });
     if (existing) return response.status(409).json({ detail: "Email is already registered" });
     const passwordHash = await bcrypt.hash(password, 12);
-    const user = await User.create({ name, email, passwordHash });
+    const recoveryCode = crypto.randomBytes(5).toString("hex").toUpperCase();
+    const recoveryCodeHash = await bcrypt.hash(recoveryCode, 10);
+    const user = await User.create({ name, email, passwordHash, recoveryCodeHash });
     const sessionToken = jwt.sign({ userId: String(user._id) }, JWT_SECRET, { expiresIn: "7d" });
     response.status(201).json({
       message: "Registration successful",
       sessionToken,
+      recoveryCode,
       user: { id: String(user._id), name: user.name, email: user.email },
     });
   } catch (error) {
@@ -597,7 +632,7 @@ app.post("/ai/suggest", async (request, response, next) => {
   }
 });
 
-app.post("/auth/login", async (request, response, next) => {
+app.post("/auth/login", rateLimit({ windowMs: 15 * 60 * 1000, limit: 10, keyPrefix: "login" }), async (request, response, next) => {
   try {
     const email = String(request.body.email || "").trim().toLowerCase();
     const password = String(request.body.password || "");
@@ -608,6 +643,47 @@ app.post("/auth/login", async (request, response, next) => {
     const sessionToken = jwt.sign({ userId: String(user._id) }, JWT_SECRET, { expiresIn: "7d" });
     response.json({
       message: "Login successful",
+      sessionToken,
+      user: { id: String(user._id), name: user.name, email: user.email },
+    });
+  } catch (error) {
+    next(error);
+  }
+});
+
+app.post("/auth/recovery/setup", authRequired, async (request, response, next) => {
+  try {
+    const user = await User.findById(request.userId);
+    if (!user) return response.status(404).json({ detail: "Account not found" });
+    const recoveryCode = crypto.randomBytes(5).toString("hex").toUpperCase();
+    user.recoveryCodeHash = await bcrypt.hash(recoveryCode, 10);
+    await user.save();
+    response.json({
+      message: "Recovery code created",
+      recoveryCode,
+    });
+  } catch (error) {
+    next(error);
+  }
+});
+
+app.post("/auth/recover", rateLimit({ windowMs: 15 * 60 * 1000, limit: 8, keyPrefix: "recover" }), async (request, response, next) => {
+  try {
+    const email = String(request.body.email || "").trim().toLowerCase();
+    const recoveryCode = String(request.body.recoveryCode || "").trim().toUpperCase();
+    const password = String(request.body.password || "");
+    if (!email.includes("@")) return response.status(422).json({ detail: "Enter a valid email" });
+    if (!recoveryCode) return response.status(422).json({ detail: "Recovery code is required" });
+    if (password.length < 8) return response.status(422).json({ detail: "Password must be at least 8 characters" });
+    const user = await User.findOne({ email });
+    if (!user?.recoveryCodeHash) return response.status(401).json({ detail: "Invalid email or recovery code" });
+    const valid = await bcrypt.compare(recoveryCode, user.recoveryCodeHash);
+    if (!valid) return response.status(401).json({ detail: "Invalid email or recovery code" });
+    user.passwordHash = await bcrypt.hash(password, 12);
+    await user.save();
+    const sessionToken = jwt.sign({ userId: String(user._id) }, JWT_SECRET, { expiresIn: "7d" });
+    response.json({
+      message: "Password reset successful",
       sessionToken,
       user: { id: String(user._id), name: user.name, email: user.email },
     });
@@ -1403,7 +1479,9 @@ app.use((error, _request, response, _next) => {
 });
 
 async function start() {
-  await mongoose.connect(mongoUri).catch((error) => {
+  await mongoose.connect(mongoUri, {
+    serverSelectionTimeoutMS: process.env.NODE_ENV === "test" ? 3000 : 10000,
+  }).catch((error) => {
     console.error("MongoDB connection failed:", error.message);
   });
   if (mongoose.connection.readyState === 1) {

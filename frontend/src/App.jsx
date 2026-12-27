@@ -262,9 +262,22 @@ export default function App() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(Object.fromEntries(form)),
       });
+      if (data.recoveryCode) {
+        window.prompt("Save this account recovery code securely:", data.recoveryCode);
+      }
       localStorage.setItem("QR_CAPSULE_SESSION", data.sessionToken);
       setSession(data.sessionToken);
       setAuthOpen(false);
+    } catch (error) {
+      setNotifications((items) => [{ id: Date.now(), text: error.message, kind: "error" }, ...items]);
+    }
+  }
+
+  async function setupRecoveryCode() {
+    try {
+      const data = await api("/auth/recovery/setup", { method: "POST" });
+      window.prompt("Save this account recovery code securely:", data.recoveryCode);
+      setNotifications((items) => [{ id: Date.now(), text: "Recovery code replaced successfully", kind: "success" }, ...items]);
     } catch (error) {
       setNotifications((items) => [{ id: Date.now(), text: error.message, kind: "error" }, ...items]);
     }
@@ -320,7 +333,12 @@ export default function App() {
           <button className="theme-button" onClick={() => setTheme(theme === "midnight" ? "light" : "midnight")}>
             {theme === "midnight" ? "☀" : "☾"} <span>{theme === "midnight" ? "Light mode" : "Dark mode"}</span>
           </button>
-          {session ? <button className="account-button" onClick={logout}>↪ Logout</button> : <button className="account-button" onClick={() => setAuthOpen(true)}>↗ Sign in</button>}
+          {session ? (
+            <>
+              <button className="account-button" onClick={setupRecoveryCode}>⚿ Recovery code</button>
+              <button className="account-button" onClick={logout}>↪ Logout</button>
+            </>
+          ) : <button className="account-button" onClick={() => setAuthOpen(true)}>↗ Sign in</button>}
         </div>
       </aside>
 
@@ -479,7 +497,20 @@ export default function App() {
         )}
       </main>
 
-      {authOpen && <dialog open><form onSubmit={authenticate} className="modal-form"><h2>{authMode === "login" ? "Welcome back" : "Create account"}</h2>{authMode === "register" && <input name="name" placeholder="Name" required />}<input name="email" type="email" placeholder="Email" required /><input name="password" type="password" placeholder="Password" minLength="8" required /><button type="submit" className="primary-button">{authMode === "login" ? "Sign in" : "Create account"}</button><button type="button" onClick={() => setAuthMode(authMode === "login" ? "register" : "login")}>{authMode === "login" ? "Create an account" : "Already registered?"}</button><button type="button" onClick={() => setAuthOpen(false)}>Close</button></form></dialog>}
+      {authOpen && <dialog open><form onSubmit={authenticate} className="modal-form">
+        <h2>{authMode === "login" ? "Welcome back" : authMode === "register" ? "Create account" : "Reset password"}</h2>
+        {authMode === "register" && <input name="name" placeholder="Name" required />}
+        <input name="email" type="email" placeholder="Email" required />
+        {authMode === "recover" && <input name="recoveryCode" placeholder="Recovery code" required />}
+        <input name="password" type="password" placeholder={authMode === "recover" ? "New password" : "Password"} minLength="8" required />
+        <button type="submit" className="primary-button">{authMode === "login" ? "Sign in" : authMode === "register" ? "Create account" : "Reset password"}</button>
+        {authMode === "login" && <>
+          <button type="button" onClick={() => setAuthMode("register")}>Create an account</button>
+          <button type="button" onClick={() => setAuthMode("recover")}>Forgot password?</button>
+        </>}
+        {authMode !== "login" && <button type="button" onClick={() => setAuthMode("login")}>Back to sign in</button>}
+        <button type="button" onClick={() => setAuthOpen(false)}>Close</button>
+      </form></dialog>}
 
       {editFile && <dialog open><form onSubmit={saveEdit} className="modal-form"><h2>Edit capsule</h2><input name="title" defaultValue={editFile.title} required /><textarea name="description" defaultValue={editFile.description} /><input name="category" defaultValue={editFile.category} /><input name="collection" defaultValue={editFile.collection} /><input name="tags" defaultValue={(editFile.tags || []).join(", ")} /><select name="sharingStatus" defaultValue={editFile.sharingStatus}><option value="public">Public</option><option value="private">Private</option></select><input name="expiresAt" type="datetime-local" defaultValue={editFile.expiresAt ? new Date(editFile.expiresAt).toISOString().slice(0,16) : ""} /><input name="password" type="password" placeholder="New password (leave empty to remove)" /><div className="qr-options"><label>QR color<input type="color" name="foreground" defaultValue={editFile.qrSettings?.foreground || "#17113b"} /></label><label>Background<input type="color" name="background" defaultValue={editFile.qrSettings?.background || "#ffffff"} /></label><select name="qrSize" defaultValue={editFile.qrSettings?.size || 260}><option value="180">Small</option><option value="260">Medium</option><option value="360">Large</option><option value="520">Extra large</option></select></div><button type="submit" className="primary-button">Save changes</button><button type="button" onClick={() => setEditFile(null)}>Cancel</button></form></dialog>}
       {aiFile && <dialog open><form onSubmit={chatWithCapsule} className="modal-form ai-modal"><h2>AI · {aiFile.title}</h2><div className="ai-actions"><button type="button" onClick={() => analyzeCapsule(aiFile, "analyze")}>Summarize & tag</button><button type="button" onClick={() => analyzeCapsule(aiFile, "ocr")}>Extract text</button><button type="button" onClick={() => analyzeCapsule(aiFile, "recommend")}>Recommendations</button><button type="button" onClick={() => analyzeCapsule(aiFile, "keypoints")}>Key points</button><button type="button" onClick={() => analyzeCapsule(aiFile, "highlight")}>Highlight important</button><button type="button" onClick={() => analyzeCapsule(aiFile, "simplify")}>Explain simply</button><button type="button" onClick={() => analyzeCapsule(aiFile, "summarize")}>Generate summary</button><button type="button" onClick={() => analyzeCapsule(aiFile, "translate")}>Translate capsule</button></div><label>PDF pages (optional)<input value={aiPageRange} onChange={(event) => setAiPageRange(event.target.value)} placeholder="Example: 3 or 3-8" /></label><label>Translation language<select value={aiLanguage} onChange={(event) => setAiLanguage(event.target.value)}><option>Hindi</option><option>English</option><option>Spanish</option><option>French</option><option>German</option></select></label>{aiChatAnswer && <pre className="ai-answer">{aiChatAnswer}</pre>}<input value={aiChatMessage} onChange={(event) => setAiChatMessage(event.target.value)} placeholder="Ask about this capsule..." /><button type="submit" className="primary-button">Ask AI</button><button type="button" onClick={() => setAiFile(null)}>Close</button></form></dialog>}
