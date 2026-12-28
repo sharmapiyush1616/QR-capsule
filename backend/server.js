@@ -1234,6 +1234,32 @@ app.get("/view/:filename", async (request, response, next) => {
     const capsule = await Capsule.findOne({
       $or: [{ storedFilename: filename }, { "attachedFiles.storedFilename": filename }],
     });
+    if (capsule && !(capsule.attachedFiles?.length > 1)) {
+      const suffix = ` - ${path.basename(capsule.originalFilename || "", path.extname(capsule.originalFilename || ""))}${path.extname(capsule.originalFilename || "")}`;
+      const baseTitle = capsule.title.endsWith(suffix)
+        ? capsule.title.slice(0, -suffix.length)
+        : "";
+      if (baseTitle && capsule.createdAt) {
+        const escapedBase = baseTitle.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+        const siblings = await Capsule.find({
+          ownerId: capsule.ownerId || null,
+          title: new RegExp(`^${escapedBase} - `),
+          createdAt: {
+            $gte: new Date(capsule.createdAt.getTime() - 10 * 60 * 1000),
+            $lte: new Date(capsule.createdAt.getTime() + 10 * 60 * 1000),
+          },
+        }).select("originalFilename storedFilename mimeType");
+        if (siblings.length > 1) {
+          capsule.attachedFiles = siblings.map((sibling) => ({
+            originalFilename: sibling.originalFilename,
+            storedFilename: sibling.storedFilename,
+            mimeType: sibling.mimeType,
+            fileType: path.extname(sibling.originalFilename).slice(1),
+            fileSize: sibling.fileSize || 0,
+          }));
+        }
+      }
+    }
     if (!(await passProtectedCapsule(capsule, request))) {
     return sendUnlockPage(response, filename);
   }
@@ -1262,8 +1288,8 @@ app.get("/view/:filename", async (request, response, next) => {
     const description = escapeHtml(capsule?.description || "");
     const attachedFiles = (() => {
       if (!capsule) return "";
-      const files = capsule.attachedFiles?.length
-        ? capsule.attachedFiles
+      let files = capsule.attachedFiles?.length
+        ? [...capsule.attachedFiles]
         : [{
             originalFilename: capsule.originalFilename || filename,
             storedFilename: capsule.storedFilename || filename,
