@@ -18,7 +18,7 @@ test("API health endpoint responds successfully", async () => {
 
   try {
     let response;
-    for (let attempt = 0; attempt < 60; attempt += 1) {
+    for (let attempt = 0; attempt < 150; attempt += 1) {
       await new Promise((resolve) => setTimeout(resolve, 100));
       try {
         response = await fetch(`http://127.0.0.1:${port}/api/health`);

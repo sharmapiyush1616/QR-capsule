@@ -34,6 +34,7 @@ export default function App() {
   const [aiSearchResults, setAiSearchResults] = useState(null);
   const [aiSearchLoading, setAiSearchLoading] = useState(false);
   const [selectedFiles, setSelectedFiles] = useState([]);
+  const [uploadProgress, setUploadProgress] = useState(0);
 
   const headers = () => session ? { "X-Session-Token": session } : {};
 
@@ -45,6 +46,27 @@ export default function App() {
     const data = await response.json().catch(() => ({}));
     if (!response.ok) throw new Error(data.detail || "Request failed");
     return data;
+  }
+
+  function uploadWithProgress(form) {
+    return new Promise((resolve, reject) => {
+      const request = new XMLHttpRequest();
+      request.open("POST", API_URL + "/upload-file");
+      if (session) request.setRequestHeader("X-Session-Token", session);
+      request.upload.onprogress = (event) => {
+        if (event.lengthComputable) {
+          setUploadProgress(Math.round((event.loaded / event.total) * 100));
+        }
+      };
+      request.onload = () => {
+        let data = {};
+        try { data = JSON.parse(request.responseText); } catch {}
+        if (request.status >= 200 && request.status < 300) resolve(data);
+        else reject(new Error(data.detail || "Upload failed"));
+      };
+      request.onerror = () => reject(new Error("Network error while uploading"));
+      request.send(form);
+    });
   }
 
   async function loadFiles() {
@@ -115,10 +137,11 @@ export default function App() {
     const form = new FormData(formElement);
     const submitter = event.nativeEvent.submitter;
     if (submitter) submitter.disabled = true;
+    setUploadProgress(0);
     try {
       let data;
       if (createType === "file") {
-        data = await api("/upload-file", { method: "POST", body: form });
+        data = await uploadWithProgress(form);
       } else if (createType === "text") {
         data = await api("/upload-text", {
           method: "POST",
@@ -141,6 +164,7 @@ export default function App() {
       setNotifications((items) => [{ id: Date.now(), text: error.message, kind: "error" }, ...items]);
     } finally {
       setLoading(false);
+      setUploadProgress(0);
       if (submitter) submitter.disabled = false;
     }
   }
@@ -387,7 +411,7 @@ export default function App() {
                 </div>
                 <button type="button" className="ai-button" onClick={improveWithAI} disabled={aiLoading}>{aiLoading ? "Thinking..." : "✨ Improve with AI"}</button>
                 {aiResult && <div className="ai-note"><strong>{aiResult.provider === "openai" ? "OpenAI suggestion" : "Local AI suggestion"}</strong><span>{aiResult.summary}</span><small>Safety: {aiResult.moderation?.risk || "low"} risk</small></div>}
-                <button className="primary-button" type="submit" disabled={loading}>{loading ? "Creating..." : "Create capsule"} <span>→</span></button>
+                <button className="primary-button" type="submit" disabled={loading}>{loading ? (createType === "file" && uploadProgress > 0 ? `Uploading ${uploadProgress}%...` : "Creating...") : "Create capsule"} <span>→</span></button>
               </form>
             </div>
 
@@ -487,6 +511,7 @@ export default function App() {
               <article className="file-card" key={file.id}>
                 <div className="file-card-top"><span className="file-badge">{file.capsuleType || file.fileType}</span><button className={file.favorite ? "favorite active" : "favorite"} onClick={() => toggleFavorite(file)}>★</button></div>
                 <h3>{file.title}</h3><p>{file.description || "No description"}</p>
+                {file.attachedFileCount > 1 && <div className="file-meta"><span>{file.attachedFileCount} files in capsule</span></div>}
                 <div className="file-meta"><span>{file.collection || "Unsorted"}</span><span>{file.viewCount || 0} views</span></div>
                 <div className="tag-list">{file.tags.map((tag) => <span key={tag}>{tag}</span>)}</div>
                 <div className="card-actions"><a href={file.fileLink} target="_blank" rel="noreferrer">Open</a><button onClick={() => analyzeCapsule(file)}>AI</button><button onClick={() => regenerate(file.filename)}>QR</button><button onClick={() => setEditFile(file)}>Edit</button><button className="danger" onClick={() => deleteFile(file.filename)}>Delete</button></div>
