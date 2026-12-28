@@ -1271,21 +1271,23 @@ app.get("/view/:filename", async (request, response, next) => {
       await capsule.save();
     }
 
-  const mimeType = guessMime(filename);
-  const preview = capsule?.capsuleType === "text"
-    ? `<pre style="white-space:pre-wrap;text-align:left;background:#242950;padding:20px;border-radius:12px;max-height:520px;overflow:auto">${escapeHtml(capsule.content || fs.readFileSync(filePath, "utf8"))}</pre>`
-    : capsule?.capsuleType === "link"
-      ? `<div style="padding:30px"><p>This capsule opens an external link.</p><a href="${escapeHtml(capsule.url)}" target="_blank" rel="noreferrer">Open Link</a></div>`
-      : mimeType.startsWith("image/")
-    ? `<img src="/files/${encodeURIComponent(filename)}" alt="File preview">`
-    : mimeType.startsWith("video/")
-      ? `<video controls src="/files/${encodeURIComponent(filename)}"></video>`
-      : mimeType === "application/pdf"
-        ? `<iframe src="/files/${encodeURIComponent(filename)}" title="PDF preview"></iframe>`
-        : `<div class="unsupported">Preview is not available for this file type.</div>`;
-
     const title = escapeHtml(capsule?.title || filename);
     const description = escapeHtml(capsule?.description || "");
+    const multiFileCount = capsule?.attachedFiles?.length || 0;
+    const mimeType = guessMime(filename);
+    const preview = multiFileCount > 1
+      ? ""
+      : capsule?.capsuleType === "text"
+        ? `<pre style="white-space:pre-wrap;text-align:left;background:#242950;padding:20px;border-radius:12px;max-height:520px;overflow:auto">${escapeHtml(capsule.content || fs.readFileSync(filePath, "utf8"))}</pre>`
+        : capsule?.capsuleType === "link"
+          ? `<div style="padding:30px"><p>This capsule opens an external link.</p><a href="${escapeHtml(capsule.url)}" target="_blank" rel="noreferrer">Open Link</a></div>`
+          : mimeType.startsWith("image/")
+            ? `<img src="/files/${encodeURIComponent(filename)}" alt="File preview">`
+            : mimeType.startsWith("video/")
+              ? `<video controls src="/files/${encodeURIComponent(filename)}"></video>`
+              : mimeType === "application/pdf"
+                ? `<iframe src="/files/${encodeURIComponent(filename)}" title="PDF preview"></iframe>`
+                : `<div class="unsupported">Preview is not available for this file type.</div>`;
     const attachedFiles = (() => {
       if (!capsule) return "";
       let files = capsule.attachedFiles?.length
